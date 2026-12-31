@@ -7,13 +7,16 @@ on:
     inputs:
       rounds:
         description: A past day on Polymarket, or a tournament this bot took part in
-        default: polymarket-2026-12-08
+        default: polymarket-2026-11-24
       count:
         description: How many questions
         default: "20"
       skip:
         description: How many of the fixed order to leave out first
         default: "0"
+      models:
+        description: Free models, best first. The same ones every time, or two versions can't be compared
+        default: gemini-3.5-flash-lite,gemini-3.1-flash-lite
       claude:
         description: Ask Claude too, within the plan guard
         type: boolean
@@ -89,6 +92,7 @@ jobs:
           ROUNDS: ${{ inputs.rounds }}
           COUNT: ${{ inputs.count }}
           SKIP: ${{ inputs.skip }}
+          MODELS: ${{ inputs.models }}
           ASK_CLAUDE: ${{ inputs.claude }}
           LIST_ONLY: ${{ inputs.list_only }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -106,8 +110,6 @@ jobs:
           CLAUDE_WEEKLY_CALLS: ${{ vars.CLAUDE_WEEKLY_CALLS }}
           CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
           CLAUDE_EFFORT: ${{ vars.CLAUDE_EFFORT }}
-          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
-          GEMINI_FALLBACK_MODELS: ${{ vars.GEMINI_FALLBACK_MODELS }}
           GEMINI_RPM: ${{ vars.GEMINI_RPM }}
           BINARY_SHRINK: ${{ vars.BINARY_SHRINK }}
         run: |
@@ -115,6 +117,7 @@ jobs:
             CLAUDE_LEVEL=0 python -m forecast_bot run --dry-run --sample "$COUNT" --limit "$COUNT" --notes scores.sealed
             exit
           fi
+          export GEMINI_MODEL="${MODELS%%,*}" GEMINI_FALLBACK_MODELS="${MODELS#*,}"
           options=(--rounds "$ROUNDS" --count "$COUNT" --skip "$SKIP" --cache .replay --notes scores.sealed)
           if [ "$ASK_CLAUDE" = "true" ]; then options+=(--with-claude); fi
           if [ "$LIST_ONLY" = "true" ]; then options+=(--list); fi

@@ -72,7 +72,9 @@ while a replay runs, so don't start one on a day with many open questions.
 
 Metaculus shows the answer to an old question only to a bot that forecast it. So a round is either a tournament in which
 this bot took part, or a past day on Polymarket such as `polymarket-2026-12-08`: questions that were open on that day and
-due to end within about two weeks, with the market's price at that moment as the number to beat.
+due to end within about two weeks, with the market's price at that moment as the number to beat. Replays use the two free
+models with the biggest quotas, always the same ones, so that a difference between two versions is not a difference
+between two models.
 
 ## Privacy
 
