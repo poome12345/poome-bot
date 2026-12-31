@@ -103,8 +103,10 @@ def test_a_closed_day_can_not_be_opened_by_its_name(paper, monkeypatch, capfd):
 
 
 def test_a_draw_prints_numbers_and_no_title(paper, monkeypatch, capfd):
-    paper({"2026-12-08": []}, {"2026-12-15": []})
-    monkeypatch.setattr("requests.Session", lambda: shop([event(i, market(10 * i)) for i in range(1, 4)]))
+    paper({"2026-12-08": [40]}, {"2026-12-15": []})
+    # The fourth is in the exam already, and the fifth was hardly traded.
+    events = [event(i, market(10 * i, volumeNum=2_500 if i < 5 else 900)) for i in range(1, 6)]
+    monkeypatch.setattr("requests.Session", lambda: shop(events))
     assert cli.main(["draw", "--half", "study", "--days", "2026-12-08"]) == 0
     said = capfd.readouterr().err
     assert 'DRAWN study {"2026-12-08": [10, 20, 30]}' in said and "happen by" not in said

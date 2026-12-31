@@ -65,11 +65,17 @@ def moment_of(day: date) -> datetime:
 
 
 def round_questions(
-    session: requests.Session, day: date, count: int, skip: int = 0, before: Iterable[Question] = ()
+    session: requests.Session,
+    day: date,
+    count: int,
+    skip: int = 0,
+    before: Iterable[Question] = (),
+    volume: float = SMALLEST_VOLUME,
 ) -> list[Question]:
     """Up to `count` questions of one round, one from each event, always in the same mixed order.
 
-    `before` holds questions of other rounds. Their events are left out, and they count as alike.
+    `before` holds questions of other rounds. Their events are left out, and they count as alike. `volume` is the least
+    that must have been traded.
     """
     moment, before = moment_of(day), list(before)
     why: Counter = Counter()  # why events and questions were left out, for the log
@@ -87,7 +93,7 @@ def round_questions(
         if sum(len(_topic(event) & other) >= SHARED_WORDS for other in topics) >= MOST_ALIKE:
             why["events too much like two others"] += 1
             continue
-        question = _question(session, event, moment, why)
+        question = _question(session, event, moment, why, volume)
         if question:
             found.append(question)
             topics.append(_topic(event) | _words_of(question.title))
@@ -138,12 +144,12 @@ def _wanted(event: dict, why: Counter) -> bool:
     return not other
 
 
-def _question(session: requests.Session, event: dict, moment: datetime, why: Counter) -> Question | None:
+def _question(session: requests.Session, event: dict, moment: datetime, why: Counter, volume: float) -> Question | None:
     """One question of the event whose outcome was in doubt at the moment, chosen by a fixed order and not by eye."""
     able = []
     for market in event.get("markets") or []:
         try:
-            able.append((market, _result(market, moment)))
+            able.append((market, _result(market, moment, volume)))
         except Unfit as reason:
             why[str(reason)] += 1
     able.sort(key=lambda pair: hashlib.sha256(str(pair[0].get("id")).encode()).hexdigest())
@@ -199,7 +205,7 @@ class Unfit(ValueError):
     """Why a question can't be used."""
 
 
-def _result(market: dict, moment: datetime) -> str:
+def _result(market: dict, moment: datetime, least: float = 0.0) -> str:
     """ "yes" or "no" for a question that was open at the moment, has a clear outcome and was traded enough."""
     try:
         start, due = parse_time(market.get("startDate")), parse_time(market.get("endDate"))
@@ -220,7 +226,7 @@ def _result(market: dict, moment: datetime) -> str:
         raise Unfit("due outside the two weeks")
     if not ended or ended <= moment:
         raise Unfit("decided before that day")
-    if volume < SMALLEST_VOLUME:
+    if volume < least:
         raise Unfit("hardly traded")
     return "yes" if prices[0] >= SETTLED else "no"
 

@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 
 STUDY, CLOSED = "study", "closed"
 PAPER = Path(__file__).resolve().parents[1] / "harness" / "exam.json"
+VOLUME = 2_000  # dollars; less than for a round, because the outcome gives the points and not the market
 KEPT = ("points", "free_points", "claude_points", "crowd_points")
 
 
@@ -48,10 +49,10 @@ def questions(session: requests.Session, half: str, path: Path = PAPER) -> list[
 
 
 def draw(session: requests.Session, days: Iterable[date], before: Iterable[Question] = ()) -> dict[str, list[int]]:
-    """New questions for a half: every fitting one of these days, and none about an event that was asked before."""
+    """More questions for the exam: every fitting one of these days, and none about an event that was asked before."""
     known, drawn = list(before), {}
     for day in days:
-        found = polymarket.round_questions(session, day, count=10_000, before=known)
+        found = polymarket.round_questions(session, day, count=10_000, before=known, volume=VOLUME)
         known += found
         drawn[day.isoformat()] = sorted(question.question_id for question in found)
     return drawn

@@ -78,7 +78,7 @@ def _parser() -> argparse.ArgumentParser:
     both.add_argument("--by", choices=("points", "free_points", "claude_points"), default="points")
     both.set_defaults(command=_compare)
 
-    draw = commands.add_parser("draw", help="draw the questions for one half of the exam and print their numbers")
+    draw = commands.add_parser("draw", help="draw more questions for one half of the exam and print their numbers")
     draw.add_argument("--half", choices=("study", "closed"), required=True)
     draw.add_argument("--days", required=True, help="days in the past, separated by commas")
     draw.set_defaults(command=_draw)
@@ -343,7 +343,7 @@ def _draw(args, settings: Settings) -> int:
     if min(days) <= MODELS_KNOW_UNTIL:
         log.error("the models may know the answers: pick days after %s", MODELS_KNOW_UNTIL)
         return 1
-    before = exam.questions(session, exam.STUDY) if args.half == exam.CLOSED else []
+    before = [*exam.questions(session, exam.STUDY), *exam.questions(session, exam.CLOSED)]
     drawn = exam.draw(session, days, before)
     log.info("DRAWN %s %s", args.half, json.dumps(drawn))  # numbers only: a title of the closed half is never shown
     return 0
