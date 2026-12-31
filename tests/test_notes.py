@@ -74,3 +74,17 @@ def test_every_kind_of_forecast_can_be_read_by_a_person():
     assert list(shown) == ["5%", "25%", "50%", "75%", "95%"] and shown["50%"] == "50"
     text = notes.show(notes.note(question(), forecast()))
     assert "THE BOT SAID: 0.4" in text and "- rain totals" in text and "Because plain-key." in text
+
+
+def test_the_meter_is_kept_with_the_notes_and_shown_only_to_the_owner(tmp_path, keys, capsys):
+    key, certificate = keys
+    reading = type("Reading", (), {"week": 0.21, "session": None})
+    claude = type("Claude", (), {"guard": type("Guard", (), {"last_reading": reading})})
+    rows = [notes.about_run(["Web pages: 5 read directly."], claude, NOW), notes.note(question(), forecast())]
+    path = tmp_path / "x.sealed"
+    notes.seal(rows, path, certificate)
+    opened = notes.unseal(path, key, certificate)
+    assert notes.runs(opened) == [{"at": NOW.isoformat(), "report": ["Web pages: 5 read directly."],
+                                   "meter": {"week": 0.21, "five_hours": None}}]  # fmt: skip
+    assert notes.closed_only(opened, NOW + timedelta(days=1)) == [rows[1]]
+    assert notes.about_run([], None, NOW)["run"]["meter"] == {}

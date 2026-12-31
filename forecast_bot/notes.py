@@ -72,6 +72,13 @@ def note(question: Question, forecast: Forecast, secrets: tuple[str, ...] = ()) 
     }
 
 
+def about_run(report: list[str], claude, now: datetime) -> dict:
+    """What the run itself was like. The plan's meter may stand here, because nobody else can read it."""
+    reading = claude.guard.last_reading if claude else None
+    meter = {"week": reading.week, "five_hours": reading.session} if reading else {}
+    return {"run": {"at": now.isoformat(), "report": report, "meter": meter}}
+
+
 def seal(notes: list[dict], path: Path, certificate: Path = CERTIFICATE) -> None:
     """Write the notes so that only the holder of the key can read them. They never touch the disk in the clear."""
     data = gzip.compress("".join(json.dumps(row) + "\n" for row in notes).encode())
@@ -96,6 +103,11 @@ def _openssl(options: list[str], data: bytes) -> bytes:
     if done.returncode:
         raise SealError("the notes could not be sealed or opened")
     return done.stdout
+
+
+def runs(notes: list[dict]) -> list[dict]:
+    """The notes about runs, which are not about a question."""
+    return [row["run"] for row in notes if "run" in row]
 
 
 def closed_only(notes: list[dict], now: datetime) -> list[dict]:

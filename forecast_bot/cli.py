@@ -218,7 +218,7 @@ def _run(args, settings: Settings) -> int:
         log.info(note)
     write_summary(outcomes, notes)
     if args.notes and kept:
-        _seal(kept, args.notes, settings)
+        _seal(kept, args.notes, settings, notes, claude)
     return 1 if failures or any(not outcome.ok for outcome in outcomes) else 0
 
 
@@ -228,12 +228,13 @@ def _report(forecaster) -> list[str]:
     return [line for part in parts if hasattr(part, "report") for line in part.report()]
 
 
-def _seal(forecasts: list, path: Path, settings: Settings) -> None:
+def _seal(forecasts: list, path: Path, settings: Settings, report: list[str], claude) -> None:
     """Keep what the bot read and thought, encrypted. Failing at this never fails the run."""
-    from forecast_bot.notes import note, seal
+    from forecast_bot.notes import about_run, note, seal
 
     try:
-        seal([note(forecast.question, forecast, settings.secrets) for forecast in forecasts], path)
+        rows = [note(forecast.question, forecast, settings.secrets) for forecast in forecasts]
+        seal([about_run(report, claude, now()), *rows], path)
     except Exception as error:
         log.warning("no notes were kept: %s", logs.describe(error))
 
@@ -282,11 +283,12 @@ def _replay(args, settings: Settings) -> int:
         if args.cache:
             forecaster.claude = replay.KeptClaude(claude, args.cache / "claude.jsonl")
     rows = replay.replay(questions, forecaster, settings, now, args.minutes)
-    for line in [*_report(forecaster), *(sorted(claude.guard.notes) if claude else [])]:
+    report = [*_report(forecaster), *(sorted(claude.guard.notes) if claude else [])]
+    for line in report:
         log.info(line)
     if not rows:
         return 1
-    notes.seal(rows, args.notes)
+    notes.seal([notes.about_run(report, claude, now()), *rows], args.notes)
     log.info("%d of %d questions replayed; the scores are in the encrypted notes", len(rows), len(questions))
     return 0
 
@@ -294,7 +296,11 @@ def _replay(args, settings: Settings) -> int:
 def _notes(args, settings: Settings) -> int:
     from forecast_bot import notes, replay
 
-    rows = notes.unseal(args.file, args.key)
+    everything = notes.unseal(args.file, args.key)
+    for run in notes.runs(everything):
+        meter = ", ".join(f"{name.replace('_', ' ')} {share:.0%}" for name, share in run["meter"].items() if share)
+        print("\n".join([f"Run of {run['at'][:16]}", *run["report"], f"Claude's meter: {meter or 'not read'}", ""]))
+    rows = [row for row in everything if "run" not in row]
     closed = notes.closed_only(rows, now())
     if len(closed) < len(rows):
         print(f"{len(rows) - len(closed)} questions are still open, so their notes stay hidden.\n")

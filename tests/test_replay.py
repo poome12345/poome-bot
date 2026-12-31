@@ -156,5 +156,6 @@ def test_the_command_writes_only_sealed_scores(tmp_path, monkeypatch, capfd, key
     assert b"SECRET" not in out.read_bytes()
     assert cli.main(["notes", str(out), "--key", str(key), "--worst", "1"]) == 0
     shown = capfd.readouterr().out
+    assert "Claude's meter: not read" in shown
     assert "The bot: +33.6 points" in shown and shown.count("WHAT HAPPENED: yes") == 1 and "Radar" in shown
     assert json.dumps(0.7) in shown
