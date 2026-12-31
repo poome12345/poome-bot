@@ -105,13 +105,13 @@ class Gemini:
     def usage(self) -> str:
         """What this run took from the model's quota, in words that are safe to publish. Empty if it was not asked."""
         with self._lock:
-            sent, answered, slowed = (self._counts[what] for what in ("sent", "answered", "slowed"))
+            counts = self._counts.copy()
+        sent, answered = counts.pop("sent", 0), counts.pop("answered", 0)
         if not sent:
             return ""
-        parts = [f"{self.name} answered {answered} of {sent} requests"]
-        parts += [f"{slowed} came too fast"] if slowed else []
+        parts = [f"{count} x {failure}" for failure, count in counts.most_common()]
         parts += [self.unusable] if self.unusable else []
-        return ", ".join(parts)
+        return f"{self.name} answered {answered} of {sent} requests" + (f" ({', '.join(parts)})" if parts else "")
 
     @property
     def resting(self) -> bool:
@@ -151,6 +151,7 @@ class Gemini:
                 )
             except (requests.Timeout, requests.ConnectionError) as error:
                 failure = type(error).__name__
+                self._count(failure)
             else:
                 status = response.status_code
                 failure = f"HTTP {status}"
@@ -161,11 +162,10 @@ class Gemini:
                         raise LlmError(f"{self.name}: an answer that is not JSON") from None
                     self._count("answered")
                     return answer
+                self._count(failure)
                 if status == 429 and ("PerDay" in response.text or "per day" in response.text.lower()):
                     self.unusable = "no daily quota left"
                     raise QuotaExhausted(f"{self.name}: {self.unusable}", status)
-                if status == 429:
-                    self._count("slowed")
                 if status == 404:
                     self.unusable = "no such model"
                 if status not in RETRY_STATUSES:

@@ -92,15 +92,13 @@ def test_the_step_that_reads_web_pages_can_not_write_to_the_repository():
                 assert step["with"]["persist-credentials"] is False
 
 
-def test_no_script_has_an_expression_inside_and_only_encrypted_files_are_uploaded():
-    uploaded = []
+def test_no_script_has_an_expression_inside_and_only_encrypted_notes_are_kept():
     for text, flow in zip(TEXTS.values(), FLOWS.values(), strict=True):
         assert not any("${{" in step.get("run", "") for _, step in steps(flow))
-        assert "--out" not in text and "set -x" not in text
-        uploaded += [step["with"]["path"] for _, step in steps(flow) if "upload-artifact" in step.get("uses", "")]
-    assert sorted(uploaded) == ["notes.sealed", "scores.sealed"]
+        assert "upload-artifact" not in text and "--out" not in text and "set -x" not in text
     for name, path in (("forecast", "notes.sealed"), ("replay", "scores.sealed")):
-        assert f"--notes {path}" in TEXTS[name]  # the option that writes nothing but encrypted notes
+        assert TEXTS[name].count(path) == TEXTS[name].count(f"--notes {path}") + 1  # written encrypted, or not at all
+        assert f"scripts/state.sh keep {path} {name}" in TEXTS[name]
 
 
 def test_a_replay_never_runs_next_to_a_forecast_and_asks_claude_only_when_told_to():
@@ -113,6 +111,8 @@ def test_a_replay_never_runs_next_to_a_forecast_and_asks_claude_only_when_told_t
     assert named["Mark the bot's memory as in use"]["if"] == "inputs.claude"
     assert named["Save the bot's memory"]["if"] == "always() && steps.begin.outcome == 'success'"
     assert named["Replay"]["env"]["CLAUDE_STATE_READY"] == "${{ steps.begin.outputs.ready }}"
+    script = named["Replay"]["run"]
+    assert script.count("forecast_bot run") == script.count("CLAUDE_LEVEL=0 python -m forecast_bot run --dry-run") == 1
 
 
 def test_the_state_is_saved_after_failures_and_claude_needs_a_confirmed_state():

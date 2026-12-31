@@ -39,13 +39,14 @@ def machine(tmp_path):
             "STATE_REMOTE": str(remote), "STATE_WAITS": "0 0", "GITHUB_OUTPUT": str(output),
         }  # fmt: skip
 
-        def step(name):
-            command = ["bash", str(ROOT / "scripts" / "state.sh"), name]
+        def step(*words):
+            command = ["bash", str(ROOT / "scripts" / "state.sh"), *words]
             done = subprocess.run(command, cwd=folder, env=env, capture_output=True, text=True)
             step.said = done.stdout + done.stderr
             return done.returncode
 
         step.state = folder / "state"
+        step.folder = folder
         step.ready = lambda: "ready=1" in output.read_text()
         step.guard = lambda: PlanGuard(step.state / "claude.json", Limits(), True, step.ready())
         return step
@@ -67,7 +68,7 @@ def test_the_first_run_starts_empty_and_the_next_one_remembers(machine):
     assert first("save") == 0
 
     second = machine()
-    assert second("restore") == 0 and "restored" in second.said
+    assert second("restore") == 0 and "state branch is here" in second.said
     assert [question for _, question in Memory.load(second.state / "claude.json").calls] == [41]
     assert 41 in Posted(second.state / "posted.json")
     assert second("begin") == 0 and second.guard().allow(now(), 42).ok
@@ -100,7 +101,7 @@ def test_a_mark_that_can_not_be_pushed_means_no_claude(machine):
     hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
     step = machine()
-    assert step("restore") == 0 and step("begin") != 0 and "could not be pushed" in step.said
+    assert step("restore") == 0 and step("begin") != 0 and "Nothing could be pushed" in step.said
     assert not step.ready() and not step.guard().allow(now()).ok
 
 
@@ -138,3 +139,30 @@ def test_the_branch_holds_only_times_and_ids(machine):
     )
     assert listed.stdout.split() == ["claude.json", "posted.json"]
     assert set(json.loads((step.state / "claude.json").read_text())) == {"calls", "paused_until", "off", "open_since"}
+
+
+def test_encrypted_notes_pile_up_on_a_branch_of_their_own(machine):
+    def listed(branch):
+        command = ["git", "--git-dir", str(machine.remote), "ls-tree", "--name-only", branch]
+        return subprocess.run(command, capture_output=True, text=True).stdout.split()
+
+    first = machine()
+    assert first("restore") == 0 and first("begin") == 0 and first("save") == 0
+    (first.folder / "x.sealed").write_bytes(b"one")
+    assert first("keep", "x.sealed", "replay") == 0
+    second = machine()
+    (second.folder / "y.sealed").write_bytes(b"two")
+    assert second("keep", "y.sealed", "forecast") == 0
+    names = listed("notes")
+    assert len(names) == 2 and all(name.endswith("-0.sealed") for name in names)
+    assert {name.split("-")[3] for name in names} == {"replay", "forecast"}
+    assert listed("state") == ["claude.json"]
+
+
+def test_only_encrypted_notes_are_kept(machine):
+    step = machine()
+    assert step("keep", "missing.sealed", "replay") == 0 and "no notes" in step.said
+    (step.folder / "plain.json").write_text("{}")
+    assert step("keep", "plain.json", "replay") == 1
+    refs = subprocess.run(["git", "--git-dir", str(machine.remote), "branch"], capture_output=True, text=True)
+    assert refs.stdout == ""

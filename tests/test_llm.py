@@ -167,5 +167,9 @@ def test_the_report_says_what_a_run_took_from_each_quota():
     for _ in range(4):
         models.complete("q")
     (line,) = models.report()
-    assert "flash answered 2 of 4 requests, 1 came too fast, no daily quota left" in line
-    assert "lite answered 2 of 2 requests" in line and "key" not in line
+    assert "flash answered 2 of 4 requests (2 x HTTP 429, no daily quota left)" in line
+    assert "lite answered 2 of 2 requests." in line and "key" not in line
+    slow, _, _ = gemini([requests.Timeout("x"), Response(503, text="overloaded")])
+    with pytest.raises(LlmError):
+        slow.complete("q")
+    assert slow.usage() == "flash answered 0 of 2 requests (1 x Timeout, 1 x HTTP 503)"

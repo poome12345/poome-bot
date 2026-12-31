@@ -4,12 +4,14 @@
 #   state.sh restore   fetch it, or confirm that there is none yet
 #   state.sh begin     mark it as in use and push that mark; only after this may Claude be asked
 #   state.sh save      clear the mark and push what the run remembered
+#   state.sh keep FILE KIND   put an encrypted file of notes on the `notes` branch, for example "keep x.sealed replay"
 #
 # Any doubt ends in an error, and the workflow then leaves Claude out. If a run dies before it saves, its mark stays
 # on the branch, and the next run assumes that it used up a whole day of calls (plan_guard.py, begin_run).
 set -euo pipefail
 
 dir=${STATE_DIR:-state}
+branch=state
 remote=${STATE_REMOTE:-https://github.com/${GITHUB_REPOSITORY:-}.git}
 
 # The token reaches git through its environment, so it is never an argument and never in a file.
@@ -28,19 +30,19 @@ restore() {
   local found=0
   rm -rf "$dir"
   git init -q "$dir"
-  git ls-remote --exit-code --heads "$remote" refs/heads/state >/dev/null 2>&1 || found=$?
+  git ls-remote --exit-code --heads "$remote" "refs/heads/$branch" >/dev/null 2>&1 || found=$?
   case $found in
     0)
-      git -C "$dir" fetch -q --depth 1 "$remote" refs/heads/state
-      git -C "$dir" checkout -q -B state FETCH_HEAD
-      echo "The bot's memory is restored."
+      git -C "$dir" fetch -q --depth 1 "$remote" "refs/heads/$branch"
+      git -C "$dir" checkout -q -B "$branch" FETCH_HEAD
+      echo "The $branch branch is here."
       ;;
     2)
-      git -C "$dir" checkout -q --orphan state
-      echo "There is no state branch yet, so the bot starts with an empty memory."
+      git -C "$dir" checkout -q --orphan "$branch"
+      echo "There is no $branch branch yet, so it starts empty."
       ;;
     *)
-      echo "The state branch could not be looked up."
+      echo "The $branch branch could not be looked up."
       return 1
       ;;
   esac
@@ -53,9 +55,9 @@ push() {
   for wait in ${STATE_WAITS:-0 10 30}; do
     sleep "$wait"
     # Never forced: if anything else wrote to the branch in between, this fails and the doubt is kept.
-    if git -C "$dir" push -q "$remote" HEAD:refs/heads/state 2>/dev/null; then return 0; fi
+    if git -C "$dir" push -q "$remote" "HEAD:refs/heads/$branch" 2>/dev/null; then return 0; fi
   done
-  echo "The bot's memory could not be pushed to the state branch."
+  echo "Nothing could be pushed to the $branch branch."
   return 1
 }
 
@@ -70,8 +72,20 @@ case "${1:-}" in
     python -m forecast_bot state-end
     push "A run ends"
     ;;
+  keep)
+    if [ ! -s "$2" ]; then
+      echo "This run left no notes."
+      exit 0
+    fi
+    case "$2" in *.sealed) ;; *) echo "Only encrypted notes are kept."; exit 1 ;; esac
+    dir=$(mktemp -d)/notes
+    branch=notes
+    restore
+    cp "$2" "$dir/$(date -u +%Y-%m-%d)-$3-${GITHUB_RUN_ID:-0}.sealed"
+    push "Encrypted notes of a $3"
+    ;;
   *)
-    echo "usage: state.sh restore | begin | save"
+    echo "usage: state.sh restore | begin | save | keep FILE KIND"
     exit 2
     ;;
 esac

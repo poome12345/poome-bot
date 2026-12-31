@@ -26,7 +26,7 @@ jobs:
       cancel-in-progress: false
     timeout-minutes: 110 # more than its steps can take together, so that a stuck step fails and does not cancel
     permissions:
-      contents: write # for the state branch only
+      contents: write # for the state and notes branches only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,12 +112,9 @@ jobs:
         if: always() && steps.due.outputs.any == 'true'
         continue-on-error: true
         timeout-minutes: 5
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: notes
-          path: notes.sealed
-          if-no-files-found: ignore
-          retention-days: 90
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/state.sh keep notes.sealed forecast
 
       - name: Save the bot's memory
         if: always() && steps.due.outputs.any == 'true' && steps.restore.outcome == 'success'
