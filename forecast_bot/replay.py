@@ -22,7 +22,7 @@ from forecast_bot import numeric
 from forecast_bot.config import Settings
 from forecast_bot.llm import Reply
 from forecast_bot.logs import describe
-from forecast_bot.notes import compact, note
+from forecast_bot.notes import compact, crowd_value, note
 from forecast_bot.pipeline import Forecast, Forecaster, combine
 from forecast_bot.questions import BINARY, MULTIPLE_CHOICE, Question
 
@@ -58,19 +58,6 @@ def points(question: Question, value) -> float:
 def expected(value: float, market: float) -> float:
     """The points to expect for a yes/no forecast if the market's price is the true chance. Luck hardly moves this."""
     return 100.0 * (market * math.log(value / 0.5) + (1.0 - market) * math.log((1.0 - value) / 0.5))
-
-
-def crowd_value(question: Question):
-    """What the crowd said, in the form of a forecast of this bot, or None."""
-    said = question.crowd
-    if not said:
-        return None
-    if question.type == BINARY:
-        return min(max(said[-1], 0.001), 0.999)
-    if question.type == MULTIPLE_CHOICE:
-        shares = dict(zip(question.options, said, strict=False)) if len(said) == len(question.options) else None
-        return shares and {option: max(share, 0.001) for option, share in shares.items()}
-    return list(said) if len(said) == question.cdf_size else None
 
 
 def scored(question: Question, forecast: Forecast, settings: Settings) -> dict:

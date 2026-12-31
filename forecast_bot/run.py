@@ -7,7 +7,7 @@ import logging
 import os
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -19,6 +19,8 @@ from forecast_bot.platform import Platform
 from forecast_bot.questions import Question
 
 log = logging.getLogger(__name__)
+
+OPEN_FOR = timedelta(hours=3)  # in a round
 
 
 @dataclass
@@ -38,6 +40,11 @@ class Outcome:
         if self.claude:
             parts.append(self.claude)
         return "; ".join(parts)
+
+
+def as_new(question: Question, now: datetime) -> Question:
+    """A closed question as the live bot would have met it: just opened, and without what the others said."""
+    return replace(question, open_time=now, close_time=now + OPEN_FOR, crowd=None, already_forecast=False)
 
 
 def forecast_all(

@@ -92,11 +92,11 @@ class Platform:
     def open_questions(self, tournament: str) -> list[Question]:
         return self.questions(tournament, "open")
 
-    def recent_questions(self, tournament: str, count: int) -> list[Question]:
-        """The most recently opened closed questions, from one page: real questions for a dry run."""
-        params = {"tournaments": tournament, "statuses": "closed", "order_by": "-open_time", "limit": count}
-        posts = self._request("GET", "/posts/", params=params).json().get("results", [])
-        return [question for post in posts for question in parse_post(post, WEB, tournament)]
+    def recent_questions(self, tournament: str, count: int, skip: int = 0) -> list[Question]:
+        """The most recently opened closed questions, from one page, with what the other bots said: for a dry run."""
+        params = {"tournaments": tournament, "statuses": "closed", "order_by": "-open_time", "with_cp": "true"}
+        posts = self._request("GET", "/posts/", params={**params, "limit": count, "offset": skip}).json()
+        return [q for post in posts.get("results", []) for q in parse_post(post, WEB, tournament, crowd=True)]
 
     def resolved_questions(self, tournament: str) -> list[Question]:
         """Questions with an answer, and with what the other bots said."""

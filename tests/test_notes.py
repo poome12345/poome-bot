@@ -96,3 +96,15 @@ def test_the_meter_is_kept_with_the_notes_and_shown_only_to_the_owner(tmp_path, 
                                    "meter": {"week": 0.21, "five_hours": None}}]  # fmt: skip
     assert notes.closed_only(opened, NOW + timedelta(days=1)) == [rows[1]]
     assert notes.about_run([], None, NOW)["run"]["meter"] == {}
+
+
+def test_notes_hold_all_that_points_need_once_the_answer_is_known(tmp_path, keys):
+    asked = question("numeric", crowd=tuple(n / 200 for n in range(201)))
+    curve = [n / 200 for n in range(201)]
+    made = Forecast(asked, curve, {}, "", [Member("flash", "x", curve)])
+    path = tmp_path / "x.sealed"
+    notes.seal([notes.note(asked, made)], path, keys[1])
+    kept = notes.unseal(path, *keys)[0]["exact"]
+    assert kept["answer"] == kept["members"][0] == curve and kept["crowd"] == curve
+    again = question("numeric", **{name: value for name, value in kept["question"].items() if name != "type"})
+    assert (again.lower, again.upper, again.cdf_size, again.open_upper) == (0.0, 100.0, 201, True)

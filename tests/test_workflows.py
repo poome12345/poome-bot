@@ -77,8 +77,7 @@ def test_secrets_go_only_where_they_are_needed():
     live, replay = ("forecast", "Forecast"), ("replay", "Replay")
     assert where.pop("CLAUDE_CODE_OAUTH_TOKEN") == {live, replay, ("plan-test", "Plan test")}
     assert where.pop("METACULUS_TOKEN") == {live, replay, ("forecast", "Count the questions that are due")}
-    assert where.pop("FRED_API_KEY") == {live}
-    assert all(places == {live, replay} for places in where.values()) and len(where) == 4
+    assert all(places == {live, replay} for places in where.values()) and len(where) == 5
     for name, text in TEXTS.items():  # and never outside a step's own settings
         assert text.count("secrets.") == sum(str(step.get("env")).count("secrets.") for _, step in steps(FLOWS[name]))
 
@@ -112,7 +111,18 @@ def test_a_replay_never_runs_next_to_a_forecast_and_asks_claude_only_when_told_t
     assert named["Save the bot's memory"]["if"] == "always() && steps.begin.outcome == 'success'"
     assert named["Replay"]["env"]["CLAUDE_STATE_READY"] == "${{ steps.begin.outputs.ready }}"
     script = named["Replay"]["run"]
-    assert script.count("forecast_bot run") == script.count("CLAUDE_LEVEL=0 python -m forecast_bot run --dry-run") == 1
+    assert script.count("forecast_bot run") == script.count("python -m forecast_bot run --dry-run") == 1
+    assert 'if [ "$ASK_CLAUDE" != "true" ]; then export CLAUDE_LEVEL=0; fi' in script.split("forecast_bot run")[0]
+
+
+def test_a_rehearsal_has_the_settings_of_the_live_bot_and_a_firm_number_of_questions():
+    live, test = (
+        next(step for _, step in steps(FLOWS[flow]) if step.get("name") == name)
+        for flow, name in (("forecast", "Forecast"), ("replay", "Replay"))
+    )
+    wanted = {name: value for name, value in live["env"].items() if name != "TOURNAMENTS"}
+    assert {name: test["env"].get(name) for name in wanted} == wanted
+    assert '--sample "$COUNT" --limit "$COUNT" --skip "$SKIP"' in test["run"]
 
 
 def test_the_state_is_saved_after_failures_and_claude_needs_a_confirmed_state():

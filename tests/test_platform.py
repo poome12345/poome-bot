@@ -54,11 +54,14 @@ def test_rate_limits_are_retried_and_client_errors_are_not_and_never_repeat_the_
     assert error.value.status == 400 and "0.31" not in str(error.value) and len(session.calls) == 1
 
 
-def test_recent_questions_reads_one_page_of_closed_posts():
-    client, session = platform(lambda m, u, kw: Response(body={"results": [post(1, binary_raw(11))], "next": "more"}))
-    assert [q.question_id for q in client.recent_questions("minibench", 5)] == [11]
+def test_recent_questions_reads_one_page_of_closed_posts_and_what_the_others_said():
+    raw = binary_raw(11, aggregations={"unweighted": {"latest": {"forecast_values": [0.2, 0.8]}}})
+    client, session = platform(lambda m, u, kw: Response(body={"results": [post(1, raw)], "next": "more"}))
+    (found,) = client.recent_questions("minibench", 5, skip=20)
+    assert found.question_id == 11 and found.crowd == (0.2, 0.8)
     params = session.calls[0][2]["params"]
-    assert len(session.calls) == 1 and params["statuses"] == "closed" and params["limit"] == 5
+    assert len(session.calls) == 1 and params["statuses"] == "closed" and params["with_cp"] == "true"
+    assert (params["limit"], params["offset"]) == (5, 20)
 
 
 def tournament(slug, name, start, end):

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       rounds:
-        description: study or closed (the two halves of the exam), a past day on Polymarket, or a tournament this bot took part in
+        description: study or closed (the two halves of the exam), a past day on Polymarket, or a tournament such as minibench
         default: study
       count:
         description: How many questions at most
@@ -32,7 +32,7 @@ on:
         type: boolean
         default: false
       dry_run:
-        description: Instead, try today's search on a few closed practice questions, without Claude
+        description: Rehearse a round. Closed practice questions, or those of the tournament named above, as if they had just opened
         type: boolean
         default: false
 
@@ -114,6 +114,7 @@ jobs:
           KEENABLE_API_KEY: ${{ secrets.KEENABLE_API_KEY }}
           ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
           ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CLAUDE_STATE_READY: ${{ steps.begin.outputs.ready }}
           CLAUDE_LEVEL: ${{ vars.CLAUDE_LEVEL }}
@@ -123,11 +124,17 @@ jobs:
           CLAUDE_WEEKLY_CALLS: ${{ vars.CLAUDE_WEEKLY_CALLS }}
           CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
           CLAUDE_EFFORT: ${{ vars.CLAUDE_EFFORT }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GEMINI_FALLBACK_MODELS: ${{ vars.GEMINI_FALLBACK_MODELS }}
           GEMINI_RPM: ${{ vars.GEMINI_RPM }}
+          WEB_SEARCH: ${{ vars.WEB_SEARCH }}
           BINARY_SHRINK: ${{ vars.BINARY_SHRINK }}
+          RUN_BUDGET_MINUTES: ${{ vars.RUN_BUDGET_MINUTES }}
         run: |
           if [ "$DRY_RUN" = "true" ]; then
-            CLAUDE_LEVEL=0 python -m forecast_bot run --dry-run --sample "$COUNT" --limit "$COUNT" --notes scores.sealed
+            if [ "$ASK_CLAUDE" != "true" ]; then export CLAUDE_LEVEL=0; fi
+            if [ "$ROUNDS" != "study" ]; then export TOURNAMENTS="$ROUNDS"; fi # otherwise the practice area
+            python -m forecast_bot run --dry-run --sample "$COUNT" --limit "$COUNT" --skip "$SKIP" --notes scores.sealed
             exit
           fi
           if [ -n "$DRAW" ]; then

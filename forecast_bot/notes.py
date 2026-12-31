@@ -42,6 +42,30 @@ def compact(question: Question, value) -> float | dict | None:
     return {f"{level:.0%}": question.format_value(numeric.quantile(value, level, question)) for level in levels}
 
 
+def crowd_value(question: Question):
+    """What the crowd said, in the form of a forecast of this bot, or None."""
+    said = question.crowd
+    if not said:
+        return None
+    if question.type == BINARY:
+        return min(max(said[-1], 0.001), 0.999)
+    if question.type == MULTIPLE_CHOICE:
+        shares = dict(zip(question.options, said, strict=False)) if len(said) == len(question.options) else None
+        return shares and {option: max(share, 0.001) for option, share in shares.items()}
+    return list(said) if len(said) == question.cdf_size else None
+
+
+def exact(question: Question, forecast: Forecast) -> dict:
+    """The forecasts to the last digit, with all that is needed to give points once the answer is known."""
+    asked = ("type", "unit", "lower", "upper", "zero_point", "open_lower", "open_upper", "cdf_size")
+    return {
+        "question": {name: getattr(question, name) for name in asked} | {"options": list(question.options)},
+        "answer": forecast.value,
+        "members": [member.value for member in forecast.members],
+        "crowd": list(question.crowd) if question.crowd else None,
+    }
+
+
 def note(question: Question, forecast: Forecast, secrets: tuple[str, ...] = ()) -> dict:
     """Everything worth knowing about one forecast."""
     study = forecast.study
@@ -79,6 +103,8 @@ def note(question: Question, forecast: Forecast, secrets: tuple[str, ...] = ()) 
         ],
         "claude": forecast.claude,
         "answer": compact(question, forecast.value),
+        "crowd": compact(question, crowd_value(question)),
+        "exact": exact(question, forecast),
     }
 
 

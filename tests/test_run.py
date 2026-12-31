@@ -2,7 +2,7 @@ from datetime import timedelta
 
 import pytest
 
-from forecast_bot import run
+from forecast_bot import cli, notes, run
 from forecast_bot.config import Settings
 from forecast_bot.due import Posted
 from forecast_bot.pipeline import Forecast, ForecastError, Member
@@ -71,6 +71,18 @@ def test_a_dry_run_posts_nothing_and_writes_the_forecasts(play, tmp_path):
     assert '"probability_yes": 0.3123' in (tmp_path / "out.json").read_text()
 
 
+def test_a_closed_question_is_asked_as_the_live_bot_would_have_met_it():
+    old = question(
+        close_time=NOW - timedelta(days=2),
+        resolve_time=NOW + timedelta(days=9),
+        crowd=(0.2, 0.8),
+        already_forecast=True,
+    )
+    new = run.as_new(old, NOW)
+    assert (new.open_time, new.close_time) == (NOW, NOW + timedelta(hours=3)) and new.resolve_time == old.resolve_time
+    assert new.crowd is None and not new.already_forecast  # what the others said must not get near a forecast
+
+
 def test_one_failure_does_not_stop_the_rest_and_nothing_shows_the_forecast(play, caplog):
     questions = [closing(i, i) for i in (1, 2, 3, 4, 5)]
     outcomes, platform, _, posted, summary = play(
@@ -93,3 +105,33 @@ def test_the_round_stops_starting_questions_when_its_time_is_up(play):
     outcomes, _, forecaster, _, _ = play([closing(1, 5), closing(2, 6), closing(3, 7)], clock=lambda: next(times))
     assert forecaster.seen == [1]
     assert [o.ok for o in outcomes] == [True, True, True] and "next run" in outcomes[2].status
+
+
+def test_a_rehearsal_keeps_the_real_dates_and_what_the_others_said(monkeypatch, tmp_path):
+    """Its notes must open at once, because the questions are closed, and hold all that points need later."""
+    closed = [question(question_id=n, close_time=NOW - timedelta(days=2), crowd=(0.2, 0.8)) for n in (1, 2)]
+    asked, sealed = [], []
+
+    class Closed(FakePlatform):
+        def recent_questions(self, name, count, skip=0):
+            asked.append((name, count, skip))
+            return closed
+
+    class Bot(FakeForecaster):
+        loop = type("Loop", (), {"research": None, "pool": None})()
+
+        def forecast(self, q, as_of=None):
+            assert q.close_time == NOW + timedelta(hours=3) and q.crowd is None
+            return super().forecast(q, as_of)
+
+    monkeypatch.setattr("forecast_bot.platform.Platform", lambda token: Closed())
+    monkeypatch.setattr(cli, "build_forecaster", lambda settings, claude: Bot())
+    monkeypatch.setattr(cli, "now", lambda: NOW)
+    monkeypatch.setattr("forecast_bot.notes.seal", lambda rows, path: sealed.extend(rows))
+    for name, value in (("METACULUS_TOKEN", "t"), ("GEMINI_API_KEY", "k"), ("STATE_DIR", str(tmp_path))):
+        monkeypatch.setenv(name, value)
+    command = ["--tournament", "minibench", "run", "--dry-run", "--sample", "2", "--skip", "20", "--notes", "x.sealed"]
+    assert cli.main(command) == 0 and asked == [("minibench", 2, 20)]
+    rows = sealed[1:]
+    assert len(notes.closed_only(rows, NOW)) == 2 and [row["crowd"] for row in rows] == [0.8, 0.8]
+    assert rows[0]["exact"]["answer"] == 0.3123 and rows[0]["exact"]["crowd"] == [0.2, 0.8]

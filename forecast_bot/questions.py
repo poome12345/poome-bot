@@ -45,8 +45,8 @@ class Question:
     # Backtests only: the moment replayed (default: the open time) and the market price just before it.
     as_of: datetime | None = None
     market_prob: float | None = None
-    # Replays only: what the crowd said, in the form Metaculus stores it (for yes/no: the shares of no and yes). It is
-    # read for resolved questions alone, so that a live forecast can't follow the crowd.
+    # Tests only: what the crowd said, in the form Metaculus stores it (for yes/no: the shares of no and yes). It is
+    # read for closed questions alone, so that a live forecast can't follow the crowd.
     crowd: tuple[float, ...] | None = None
 
     @property
@@ -124,6 +124,12 @@ def _crowd(raw: dict) -> tuple[float, ...] | None:
     return None
 
 
+def _over(raw: dict, post: dict) -> bool:
+    """Whether a question takes no more forecasts."""
+    close = parse_time(raw.get("scheduled_close_time") or post.get("scheduled_close_time"))
+    return raw.get("resolution") is not None or (close is not None and close <= datetime.now(UTC))
+
+
 def _parsed(members, post, url, tournament, shared, crowd) -> list[Question]:
     questions = []
     for raw, title in members:
@@ -157,7 +163,7 @@ def _parsed(members, post, url, tournament, shared, crowd) -> list[Question]:
                 resolution=None if raw.get("resolution") is None else str(raw["resolution"]),
                 already_forecast=bool((raw.get("my_forecasts") or {}).get("latest")),
                 tournament=tournament,
-                crowd=_crowd(raw) if crowd and raw.get("resolution") is not None else None,
+                crowd=_crowd(raw) if crowd and _over(raw, post) else None,
             )
         )
     return questions

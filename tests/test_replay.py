@@ -96,13 +96,15 @@ def test_the_summary_and_the_worst_misses():
     assert replay.worst(rows, 2) == [rows[2], rows[0]]  # everybody missed the second one
 
 
-def test_what_the_other_bots_said_is_read_for_resolved_questions_only():
+def test_what_the_other_bots_said_is_read_for_closed_questions_only():
     said = {"recency_weighted": {"latest": {"forecast_values": [0.2, 0.8]}}, "unweighted": None}
     raw = binary_raw(aggregations=said, default_aggregation_method="recency_weighted")
     (plain,) = parse_post(post(question={**raw, "resolution": "yes"}), "https://m.org")
-    (still_open,) = parse_post(post(question=raw), "https://m.org", crowd=True)
+    still = {**raw, "scheduled_close_time": "2099-12-06T15:00:00Z"}
+    (still_open,) = parse_post(post(question=still), "https://m.org", crowd=True)
+    (closed,) = parse_post(post(question=raw), "https://m.org", crowd=True)
     (resolved,) = parse_post(post(question={**raw, "resolution": "yes"}), "https://m.org", crowd=True)
-    assert plain.crowd is None and still_open.crowd is None and resolved.crowd == (0.2, 0.8)
+    assert plain.crowd is None and still_open.crowd is None and closed.crowd == resolved.crowd == (0.2, 0.8)
     session = Session(lambda m, u, kw: Response(body={"results": [post(question={**raw, "resolution": "yes"})]}))
     platform = Platform("t", session)
     assert platform.open_questions("cup")[0].crowd is None
