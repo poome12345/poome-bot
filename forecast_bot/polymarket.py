@@ -82,12 +82,12 @@ def round_questions(
     events = [event for event in _events(session, moment) if _wanted(event, why)]
     events.sort(key=lambda event: hashlib.sha256(str(event.get("id")).encode()).hexdigest())
     found: list[Question] = []
-    asked = {question.url for question in before}
+    asked = {str(question.question_id) for question in before}
     topics = [_words_of(question.title) for question in before]
     for event in events:
         if len(found) >= skip + count:
             break
-        if _address(event) in asked:
+        if any(str(market.get("id")) in asked for market in event.get("markets") or []):
             why["events asked on another day"] += 1
             continue
         if sum(len(_topic(event) & other) >= SHARED_WORDS for other in topics) >= MOST_ALIKE:
@@ -198,7 +198,7 @@ def by_number(session: requests.Session, number: str, day: date) -> Question | N
     price = _price(session, _list(market.get("clobTokenIds"))[0], moment)
     if price is None:
         return None
-    return _built(market, (market.get("events") or [{}])[0], moment, result, price)
+    return _built(market, (market.get("events") or [market])[0], moment, result, price)
 
 
 class Unfit(ValueError):

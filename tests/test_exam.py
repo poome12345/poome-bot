@@ -14,7 +14,7 @@ from .test_polymarket import DAY, MOMENT, event, market, service
 def shop(events):
     """The service, which also knows single questions by their number."""
     listed = service(events)
-    single = {m["id"]: m | {"events": [{"slug": e["slug"]}]} for e in events for m in e["markets"]}
+    single = {m["id"]: m | {"slug": e["slug"]} for e in events for m in e["markets"]}  # it does not name the event
 
     def answer(method, url, kw):
         if url.startswith(f"{polymarket.MARKETS}/"):
@@ -58,7 +58,7 @@ def test_the_exam_is_always_the_same_and_says_what_is_missing(paper, caplog):
 
 def test_an_event_is_never_asked_twice_in_the_exam():
     events = [event(i, market(10 * i), market(10 * i + 1)) for i in range(1, 9)]
-    asked = [question(url="https://polymarket.com/event/event-3"), question(url="https://polymarket.com/event/event-4")]
+    asked = [question(question_id=30), question(question_id=41)]  # one of the two markets of an event is enough
     drawn = exam.draw(service(events), [DAY], asked)
     assert list(drawn) == ["2026-12-08"] and {n // 10 for n in drawn["2026-12-08"]} == {1, 2, 5, 6, 7, 8}
 
