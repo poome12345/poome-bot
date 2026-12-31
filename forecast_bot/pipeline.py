@@ -61,7 +61,9 @@ class Forecaster:
         today = as_of or self.clock()
         close = None if as_of else question.close_time
         study = self.loop.study(question, as_of, close - LAST_ROUND_NEEDS if close else None)
+        self.loop.tell("studied", study)
         members = [*study.members, *self._second_forecast(question, study, today)]
+        self.loop.tell("forecasts", members)
         note = ""
         if self.claude and as_of is None:
             judgment, note = self._judge(question, study, today)
