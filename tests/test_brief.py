@@ -1,4 +1,5 @@
 import random
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -37,6 +38,16 @@ def test_a_trimmed_text_never_counts_more_than_allowed():
         short = trim(text, most)
         assert tokens(short) <= most or short == ""
         assert short.removesuffix(brief.CUT).strip() in text
+
+
+def test_the_end_of_a_text_can_be_kept_instead_of_its_start():
+    pick = random.Random(3)
+    for _ in range(200):
+        text, most = gibberish(pick, pick.randrange(0, 600)), pick.randrange(0, 120)
+        short = trim(text, most, keep_end=True)
+        assert tokens(short) <= most or short == ""
+        assert text.strip().endswith(short.removeprefix(brief.CUT_START).strip())
+    assert trim("one two three four five six seven eight nine ten", 9, keep_end=True) == "[cut] seven eight nine ten"
 
 
 def random_question(pick):
@@ -171,3 +182,55 @@ def test_the_brief_says_how_old_a_fact_is_who_has_it_and_what_code_worked_out():
     assert "2026-12-02 (4 days ago): Rates were held." in text and "(found only on news.example.com)" in text
     assert text.index("WORKED OUT BY CODE\nFrom 3.5 to 4") < text.index("<web>")
     assert "WORKED OUT BY CODE" not in build(question(), [fact], [], "Rare.", NOW)
+
+
+# As long as the backgrounds in a real round. Like them, it starts with what everyone knows and ends with the newest.
+VOLCANO = "\n\n".join(
+    [
+        "The mountain is a stratovolcano on an island with two active craters. " * 6,
+        "Eruptions counted by month in 2026: January 6, February 1, March 0, April 15, May 11, June 7, July 39. " * 8,
+        "August had 61, September 94, October 94 and November 9, with two explosions and tremor for 21 hours. " * 8,
+        "Activity has fallen sharply since. NONE-SINCE-DECEMBER-1 was reported, and the glow is gone. " * 6,
+        "The observatory counts an eruption only if its plume is of medium size or larger. LAST-WORD",
+    ]
+)
+
+
+def test_claude_reads_a_background_like_those_of_a_real_round_to_its_end():
+    q = question(
+        title="Will the observatory count an eruption between 7 and 9 January?",
+        description=VOLCANO,
+        resolution_criteria="This resolves as Yes if the observatory reports at least one eruption of that size. " * 14,
+        fine_print="An eruption that began before the first day does not count. " * 3,
+    )
+    facts = [Fact("The alert level is unchanged at 3 of 5. " * 2, "remains at level 3", "2026-12-05") for _ in range(6)]
+    sources = [
+        Source(NAMED, "Observatory", "https://volcano.example.org/", "", "The list of reports, newest first. " * 200),
+        *(Source(HEADLINE, f"Headline {i} about the island and its visitors", "", "2026-12-05") for i in range(15)),
+    ]
+    text = build(q, facts, sources, "Three days, about 3 in 10. Base rate: 30%", NOW)
+    assert "The mountain is a stratovolcano" in text and "January 6, February 1" in text
+    assert "NONE-SINCE-DECEMBER-1" in text and "LAST-WORD" in text
+    assert "volcano.example.org" in text and "Headline 14" in text and "Base rate: 30%" in text
+
+
+def test_a_long_question_with_many_facts_keeps_every_section():
+    """More room for the background must not cost what the brief had before."""
+    q = question(description=VOLCANO, resolution_criteria="The report of the observatory decides. " * 95)
+    facts = [Fact(f"FACT-{n} about the island and its people. ", "remains at level 3", "2026-12-05") for n in range(24)]
+    sources = [
+        Source(NAMED, "Observatory", "https://volcano.example.org/", "", "The list of reports, newest first. " * 200),
+        *(Source(MARKET, f"MARKET-{i} on the volcano", "", "", "Yes 12%") for i in range(5)),
+        *(Source(HEADLINE, f"Headline {i} about the island and its visitors", "", "2026-12-05") for i in range(15)),
+    ]
+    text = build(q, facts, sources, "Three days, about 3 in 10. Base rate: 30%", NOW)
+    for mark in ("FACT-11", "volcano.example.org", "Base rate: 30%", "MARKET-0", "Headline 1", "LAST-WORD"):
+        assert mark in text, mark
+
+
+def test_the_newest_part_of_a_background_that_is_too_long_is_not_what_gets_cut():
+    text = build(question(description="KNOWN-FOR-YEARS " * 3000 + "NEWEST-STATE"), [], [], "", NOW)
+    assert "NEWEST-STATE" in text and brief.CUT_START in text
+    crowded, *rest = full()
+    crowded = replace(crowded, description="KNOWN-FOR-YEARS " * 3000 + "NEWEST-STATE")
+    assert "NEWEST-STATE" in build(crowded, *rest, limit=6000)
