@@ -10,14 +10,20 @@ To set it up, follow [SETUP.md](SETUP.md).
 
 1. **First search.** Keenable, SearXNG, Google News, Wikipedia, the pages the question names, Manifold and Polymarket
    prices, and AskNews and FRED if their keys exist. All free, all at once. A source that fails is left out.
-2. **A free model plans, searches and reads.** Before it sees any news it writes down a base rate and up to 8 searches.
-   The bot runs them. The model then lists facts with exact quotes, says what is missing, and forecasts. If something is
-   missing, there is one more search.
-3. **Quotes are checked by code.** A quote that isn't on its page is removed, and its claim is marked "not verified".
-4. **A second free model** forecasts from the same facts.
-5. **Claude judges once**, if the plan guard allows it. It gets a short brief of at most 4,000 tokens with the question
+2. **A free model plans, searches and reads.** Before it sees any news it writes down what a Yes means, how often such
+   a thing happens in the days that are left, and up to 8 searches. The bot runs them. The model then lists facts with
+   exact quotes and writes a draft.
+3. **Code checks the facts.** A quote that isn't on its page is removed, and its claim is marked "not verified". Every
+   fact gets its age and the sites that report it. If a price has to reach a level, code works out how likely such a
+   move is in the time left.
+4. **It searches a second time, always**, for another site with the same news and for anything newer. Then it asks itself
+   four questions: How much of the time is over, and what has already happened? Is this the only site that says so? Is
+   the change that is still needed normal in so few days? If others expect something else, what do I know that they
+   don't? What doesn't hold up is marked "doubtful".
+5. **A second free model** forecasts from the same facts.
+6. **Claude judges once**, if the plan guard allows it. It gets a short brief of at most 4,000 tokens with the question
    and the facts. It does not see what the free models think.
-6. **The plain mean is posted**, then one private comment with the reasoning. Yes/no forecasts stay between 3% and 97%,
+7. **The plain mean is posted**, then one private comment with the reasoning. Yes/no forecasts stay between 3% and 97%,
    and every option of a multiple-choice question gets at least 1%.
 
 Each question is forecast once. If no model works, nothing is posted, because a skipped question scores 0 and a blind
