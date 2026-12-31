@@ -7,10 +7,13 @@ Or on GitHub: Actions > Replay, with `dry_run` and `list_only` ticked and the to
 
 import os
 import sys
+import time
+from pathlib import Path
 
-import requests
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from forecast_bot.platform import Platform, PlatformError  # noqa: E402
 
-API = "https://www.metaculus.com/api"
+PAUSE = 2  # seconds: Metaculus refuses more than about ten calls in a row
 ASKS = {
     "asked plainly": {},
     "with_cp": {"with_cp": "true"},
@@ -36,14 +39,15 @@ def parts(found: list[dict]) -> str:
 
 
 def main(tournaments: list[str]) -> None:
-    session = requests.Session()
-    session.headers.update({"Authorization": f"Token {os.environ['METACULUS_TOKEN']}", "Accept-Language": "en"})
+    platform = Platform(os.environ["METACULUS_TOKEN"])
 
     def get(path: str, params: dict) -> dict:
-        response = session.get(f"{API}{path}", params=params, timeout=60)
-        if response.status_code != 200:
-            print(f"  {path} HTTP {response.status_code}")
-        return response.json() if response.status_code == 200 else {}
+        time.sleep(PAUSE)
+        try:
+            return platform._request("GET", path, params=params).json()
+        except PlatformError as error:
+            print(f"  {error}")
+            return {}
 
     for tournament in tournaments:
         for status in ("open", "closed", "resolved"):
@@ -54,7 +58,7 @@ def main(tournaments: list[str]) -> None:
                 listed = get("/posts/", {**asked, **params})
                 posts = listed.get("results", [])
                 first = first or next(iter(posts), None)
-                print(f"  list, {name}: {parts(questions(posts))} (of {listed.get('count')} posts)")
+                print(f"  list, {name}: {parts(questions(posts))}")
             for name, params in ASKS.items() if first else ():
                 post = get(f"/posts/{first['id']}/", params)
                 print(f"  page of post {first['id']}, {name}: {parts(questions([post]))}")
