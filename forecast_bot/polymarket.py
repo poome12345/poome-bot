@@ -26,10 +26,14 @@ EVENTS = "https://gamma-api.polymarket.com/events"
 PRICES = "https://clob.polymarket.com/prices-history"
 NAME = re.compile(r"polymarket-(\d{4}-\d{2}-\d{2})")
 PAGE = 100
-MOST_EVENTS = 3000
+MOST_EVENTS = 2000  # for each subject; the service stops a little later by itself
+SUBJECTS = (
+    "politics", "geopolitics", "world", "elections", "economy", "finance", "business", "tech", "ai", "science",
+    "culture", "crypto",
+)  # fmt: skip
 OPEN_BEFORE = timedelta(days=1)  # so long before the moment a question must have been open
 SOONEST, LATEST = timedelta(days=2), timedelta(days=18)  # when it was due to end, counted from the moment
-SMALLEST_VOLUME = 20_000  # dollars; a thin market says little
+SMALLEST_VOLUME = 10_000  # dollars; a thin market says little
 SETTLED = 0.99  # the final price of the answer that turned out right
 UNSURE = (0.04, 0.96)  # prices outside this leave nothing to forecast
 TRIES_PER_EVENT = 3
@@ -69,20 +73,24 @@ def _words(why: Counter) -> str:
 
 
 def _events(session: requests.Session, moment: datetime) -> Iterator[dict]:
+    """Every event of the chosen subjects that was due to end in the weeks after the moment, once."""
     window = {
         "closed": "true", "order": "volume", "ascending": "false", "limit": PAGE,
         "end_date_min": f"{moment + SOONEST:%Y-%m-%dT%H:%M:%SZ}",
         "end_date_max": f"{moment + LATEST:%Y-%m-%dT%H:%M:%SZ}",
     }  # fmt: skip
-    for offset in range(0, MOST_EVENTS, PAGE):
-        response = session.get(EVENTS, params={**window, "offset": offset}, timeout=30)
-        if response.status_code >= 400 and offset:  # past the last page that the service allows
-            return
-        response.raise_for_status()
-        page = response.json()
-        yield from page
-        if len(page) < PAGE:
-            return
+    known = set()
+    for subject in SUBJECTS:
+        for offset in range(0, MOST_EVENTS, PAGE):
+            response = session.get(EVENTS, params={**window, "tag_slug": subject, "offset": offset}, timeout=30)
+            if response.status_code >= 400 and offset:  # past the last page that the service allows
+                break
+            response.raise_for_status()
+            page = response.json()
+            yield from (event for event in page if event.get("id") not in known)
+            known |= {event.get("id") for event in page}
+            if len(page) < PAGE:
+                break
 
 
 def _wanted(event: dict, why: Counter) -> bool:
@@ -128,7 +136,7 @@ class Unfit(ValueError):
 
 
 def _result(market: dict, moment: datetime) -> str:
-    """"yes" or "no" for a question that was open at the moment, has a clear outcome and was traded enough."""
+    """ "yes" or "no" for a question that was open at the moment, has a clear outcome and was traded enough."""
     try:
         start, due = parse_time(market.get("startDate")), parse_time(market.get("endDate"))
         ended = parse_time(re.sub(r"([+-]\d{2})$", r"\1:00", str(market.get("closedTime") or "")))
@@ -154,15 +162,16 @@ def _result(market: dict, moment: datetime) -> str:
 
 
 def _price(session: requests.Session, token: str, moment: datetime) -> float | None:
-    """The last price of Yes before the moment."""
+    """The last price of Yes before the moment. Of a closed question the service often keeps only two prices a day."""
     end = int(moment.timestamp())
-    params = {"market": token, "startTs": end - 86_400, "endTs": end, "fidelity": 60}
-    response = session.get(PRICES, params=params, timeout=30)
-    if response.status_code >= 400:
-        return None
-    history = (response.json() or {}).get("history") or []
-    before = [point for point in history if point.get("t", end + 1) <= end]
-    return float(before[-1]["p"]) if before else None
+    for hours, minutes in ((24, 60), (96, 720)):
+        params = {"market": token, "startTs": end - hours * 3600, "endTs": end, "fidelity": minutes}
+        response = session.get(PRICES, params=params, timeout=30)
+        history = (response.json() or {}).get("history") if response.status_code < 400 else None
+        before = [point for point in history or [] if point.get("t", end + 1) <= end]
+        if before:
+            return float(before[-1]["p"])
+    return None
 
 
 def _list(value: object) -> list:
