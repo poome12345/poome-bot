@@ -3,7 +3,7 @@ from datetime import timedelta
 
 import pytest
 
-from forecast_bot import prompts
+from forecast_bot import numeric, prompts
 from forecast_bot.config import Settings
 from forecast_bot.loop import FreeLoop
 from forecast_bot.research import HEADLINE, PAGE, Source
@@ -156,6 +156,15 @@ def test_unreadable_json_falls_back_to_the_plain_prompt(broken):
     assert result.members[0].value == 0.45 and len(model.calls) == 3
     plain = model.calls[2]
     assert plain["as_json"] is False and "FIRST-NEWS" in plain["prompt"] and "PLANNED-PAGE" in plain["prompt"]
+
+
+def test_numbers_that_can_not_be_meant_for_the_question_are_asked_for_again():
+    wrong, right = ("\n".join(f"Percentile {p:g}: {v}" for p in prompts.PERCENTILES) for v in ("4.1", "410,000,000"))
+    asked = question("numeric", lower=150e6, upper=800e6, unit="$", open_lower=False)
+    model = ScriptedModel("flash", [PLAN, study_json(wrong), right])
+    result = FreeLoop(model, FakeResearch([FIRST], [PLANNED]), Settings(), lambda: NOW).study(asked)
+    assert len(model.calls) == 3 and "150,000,000 to 800,000,000 $" in model.calls[2]["prompt"]
+    assert numeric.quantile(result.members[0].value, 0.5, asked) == pytest.approx(410e6, rel=0.05)
 
 
 def test_without_a_plan_the_first_search_is_still_read():

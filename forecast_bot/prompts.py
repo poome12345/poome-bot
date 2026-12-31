@@ -83,9 +83,14 @@ def answer_lines(question: Question) -> tuple[str, str]:
     if question.type == MULTIPLE_CHOICE:
         rule = "One line for each option, with these exact names. The shares sum to 100 and none is 0."
         return rule, "\n".join(f"{option}: PP%" for option in question.options)
-    unit = "a date as YYYY-MM-DD" if question.type == DATE else f"a number in {question.unit or 'the question units'}"
+    form = (
+        "a date as YYYY-MM-DD"
+        if question.type == DATE
+        else f"a number in {question.unit or 'the question units'}, in plain digits and on the scale of the range "
+        "above, never with a word such as thousand or million"
+    )
     rule = (
-        f"Give each value as {unit}, with no thousands separators. Values must increase down the list. "
+        f"Give each value as {form}. Values must increase down the list. "
         "Leave wide tails: you should be surprised often if they are narrow."
     )
     return rule, "\n".join(f"Percentile {p:g}: X" for p in PERCENTILES)

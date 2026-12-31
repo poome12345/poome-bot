@@ -1,6 +1,6 @@
 from forecast_bot.questions import DISCRETE, parse_post, parse_time
 
-from .fakes import binary_raw, post
+from .fakes import binary_raw, post, question
 
 SITE = "https://www.metaculus.com"
 
@@ -59,3 +59,11 @@ def test_continuous_range_text_names_open_bounds():
     (question,) = parse_post(post(question=raw), SITE)
     assert question.cdf_size == 201
     assert "cannot fall below 0 and can fall above 50" in question.text
+
+
+def test_a_range_is_shown_in_plain_digits_because_models_copy_how_it_is_written():
+    big = question("numeric", lower=150e6, upper=800e6, unit="$")
+    assert "Range: 150,000,000 to 800,000,000 $." in big.text
+    assert "Range: 1,234,567 to 2,500,000,000,000 " in question("numeric", lower=1234567, upper=2.5e12).text
+    assert "Range: -0.5 to 0.00002 " in question("numeric", lower=-0.5, upper=0.00002).text
+    assert question("numeric").format_value(188.23456789) == "188.235"

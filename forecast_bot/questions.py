@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 
 BINARY = "binary"
 MULTIPLE_CHOICE = "multiple_choice"
@@ -69,19 +70,20 @@ class Question:
         return self.range_text() if self.type in CONTINUOUS else ""
 
     def range_text(self) -> str:
-        low = self.format_value(self.lower if self.nominal_lower is None else self.nominal_lower)
-        high = self.format_value(self.upper if self.nominal_upper is None else self.nominal_upper)
+        low = self.format_value(self.lower if self.nominal_lower is None else self.nominal_lower, digits=12)
+        high = self.format_value(self.upper if self.nominal_upper is None else self.nominal_upper, digits=12)
         unit = f" {self.unit}" if self.unit and self.type != DATE else ""
         below = "can" if self.open_lower else "cannot"
         above = "can" if self.open_upper else "cannot"
         return f"Range: {low} to {high}{unit}. The outcome {below} fall below {low} and {above} fall above {high}."
 
-    def format_value(self, value: float | None) -> str:
+    def format_value(self, value: float | None, digits: int = 6) -> str:
+        """A value as people write it: 150,000,000 and never 1.5e+08, because a model copies what it sees."""
         if value is None:
             return "?"
         if self.type == DATE:
             return datetime.fromtimestamp(value, tz=UTC).strftime("%Y-%m-%d")
-        return f"{value:g}"
+        return f"{Decimal(f'{value:.{digits}g}'):,f}"
 
 
 def parse_time(value: str | None) -> datetime | None:
