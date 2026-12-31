@@ -38,6 +38,7 @@ class Question:
     cdf_size: int = 201
     open_time: datetime | None = None
     close_time: datetime | None = None
+    resolve_time: datetime | None = None  # when the answer is due, which in a round is days after the close
     resolution: str | None = None
     already_forecast: bool = False
     tournament: str = ""
@@ -152,6 +153,7 @@ def _parsed(members, post, url, tournament, shared, crowd) -> list[Question]:
                 cdf_size=int(inbound) + 1 if inbound else 201,
                 open_time=parse_time(raw.get("open_time") or post.get("open_time")),
                 close_time=parse_time(raw.get("scheduled_close_time") or post.get("scheduled_close_time")),
+                resolve_time=parse_time(raw.get("scheduled_resolve_time") or post.get("scheduled_resolve_time")),
                 resolution=None if raw.get("resolution") is None else str(raw["resolution"]),
                 already_forecast=bool((raw.get("my_forecasts") or {}).get("latest")),
                 tournament=tournament,

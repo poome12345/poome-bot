@@ -3,7 +3,7 @@ from datetime import timedelta
 
 import pytest
 
-from forecast_bot import numeric, prompts
+from forecast_bot import brief, numeric, prompts
 from forecast_bot.config import Settings
 from forecast_bot.loop import FreeLoop
 from forecast_bot.research import HEADLINE, PAGE, Source
@@ -129,6 +129,19 @@ def test_every_later_step_is_told_what_a_yes_means():
     assert result.yes_means == "No rain falls." and "December, a fifth is over" in result.outside_view
     assert all("Yes means: No rain falls." in call["prompt"] for call in model.calls[1:]) and len(model.calls) == 3
     assert study(plan, study_json(), kind="numeric")[0].yes_means == ""
+
+
+def test_nobody_takes_the_close_for_the_end_of_the_question():
+    """In a round a question takes forecasts for 3 hours, and its answer comes days later."""
+    said = "Forecasting closes on 2026-12-06, but the question runs on: its answer is due about 2026-12-17"
+    asked = question(resolve_time=NOW + timedelta(days=11))
+    model = ScriptedModel("flash", [PLAN, study_json(facts=[GOOD])])
+    result = FreeLoop(model, More([FIRST]), Settings(), lambda: NOW).study(asked)
+    texts = [call["prompt"] for call in model.calls]
+    texts += [prompts.forecast(asked, "", "", NOW), brief.build(asked, result.facts, result.sources, "", NOW)]
+    assert len(texts) == 5 and all(said in text for text in texts)
+    for same in (question(), question(resolve_time=question().close_time)):
+        assert "Forecasting closes on 2026-12-06." in prompts.plan(same, NOW)
 
 
 def test_only_a_yes_or_no_question_is_asked_about_a_move():

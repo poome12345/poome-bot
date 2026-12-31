@@ -71,8 +71,15 @@ def fence(text: str, tag: str) -> str:
 
 
 def when(question: Question, today: datetime) -> str:
+    """The dates. A model that takes the close for the end of the question thinks that time is up."""
     close = f"{question.close_time:%Y-%m-%d}" if question.close_time else "an unknown date"
-    return f"Today is {today:%Y-%m-%d}. Forecasting closes on {close}."
+    due = f"{question.resolve_time:%Y-%m-%d}" if question.resolve_time else ""
+    rest = (
+        f", but the question runs on: its answer is due about {due}, and its own text says which days count."
+        if due > close
+        else "."
+    )
+    return f"Today is {today:%Y-%m-%d}. Forecasting closes on {close}{rest}"
 
 
 def answer_lines(question: Question) -> tuple[str, str]:
@@ -115,9 +122,9 @@ You have not seen any news yet. Do three things.
    often something happens in a year, or in general, is not the answer. Use only the question itself and general
    knowledge.
 3. Research plan: up to {MAX_SEARCHES} web searches that would settle what matters most (what has already happened in
-   that period, the current status, the latest official figures, events planned before the close, what the resolution
-   source shows). A few key words work best. Also up to {MAX_PAGES} addresses of pages worth reading, only if you are
-   sure that they exist.
+   that period, the current status, the latest official figures, events planned until the answer is due, what the
+   resolution source shows). A few key words work best. Also up to {MAX_PAGES} addresses of pages worth reading, only
+   if you are sure that they exist.
 
 Answer with one JSON object and nothing else:
 {{{field}"period": "from ... to ..., how much is over", "days_left": N, "reference_class": "at most 60 words",

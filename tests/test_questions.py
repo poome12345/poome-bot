@@ -67,3 +67,11 @@ def test_a_range_is_shown_in_plain_digits_because_models_copy_how_it_is_written(
     assert "Range: 1,234,567 to 2,500,000,000,000 " in question("numeric", lower=1234567, upper=2.5e12).text
     assert "Range: -0.5 to 0.00002 " in question("numeric", lower=-0.5, upper=0.00002).text
     assert question("numeric").format_value(188.23456789) == "188.235"
+
+
+def test_the_day_the_answer_is_due_is_read_from_the_question_or_its_post():
+    due = "2026-12-17T22:00:00Z"
+    (own,) = parse_post(post(question=binary_raw(scheduled_resolve_time=due)), SITE)
+    (shared,) = parse_post(post(question=binary_raw(), scheduled_resolve_time=due), SITE)
+    (unknown,) = parse_post(post(question=binary_raw()), SITE)
+    assert own.resolve_time == shared.resolve_time == parse_time(due) and unknown.resolve_time is None
