@@ -189,6 +189,14 @@ def test_follow_up_searches_merge_both_engines_and_read_the_best_and_the_planned
     assert r.follow([], [], None, NOW) == []
 
 
+def test_a_model_can_not_have_a_page_of_metaculus_opened():
+    """Such a page shows what the others forecast, and nobody may copy that."""
+    pages = ["https://www.metaculus.com/questions/47395/", "https://metaculus.com/x", "https://planned.example.org/x"]
+    r = researcher(lambda method, url, kw: Response(text=f"<p>Page {url}</p>"))  # every site would answer
+    assert [source.url for source in r.follow([], pages, None, NOW)] == ["https://planned.example.org/x"]
+    assert r.follow([], pages[:2], None, NOW) == []
+
+
 def test_a_page_that_refuses_is_replaced_by_the_next_one():
     def refuse_first(method, url, kw):
         return Response(403, text="no") if url.endswith("/0") else web(method, url, kw)

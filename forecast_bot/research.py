@@ -224,7 +224,8 @@ class Researcher:
     def follow(
         self, searches: Iterable[str], pages: Iterable[str], as_of: datetime | None, today: datetime
     ) -> list[Source]:
-        searches, pages = list(searches), list(pages)
+        searches = list(searches)
+        pages = [url for url in pages if not any(name in host(url) for name in SKIP_HOSTS)]  # it shows what others say
         if as_of is not None:
             jobs = [("Web archive", lambda: self._archive(searches, FOLLOW_PAGES, as_of))] if searches else []
             jobs += [("Google News", lambda q=query: self._headlines(q, as_of, today)) for query in searches]
