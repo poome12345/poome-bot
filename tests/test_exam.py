@@ -152,7 +152,7 @@ def test_a_closed_day_can_not_be_opened_by_its_name(paper, monkeypatch, capfd):
     paper({}, {"2026-12-15": []})
     monkeypatch.setattr(polymarket, "round_questions", lambda *args, **kw: 1 / 0)
     assert cli.main(["replay", "--rounds", "polymarket-2026-12-15", "--list"]) == 1
-    assert "shows questions of the closed half" in capfd.readouterr().err
+    assert "belongs to the closed half" in capfd.readouterr().err
 
 
 def test_a_draw_prints_numbers_and_no_title(paper, monkeypatch, capfd):

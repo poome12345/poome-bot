@@ -1,8 +1,9 @@
 """Replaying closed questions: what the bot would have said on the day, and how far off that was.
 
 It only sees pages dated before the day on which each question opened, and nothing is posted. It sees less than the live
-bot does: not the page that a question names, no market prices and no data series. Next to its points stand those of the
-crowd: the price on Polymarket at that moment, or what the other bots of a tournament said together.
+bot does: not the page that a question names, no market prices and no data series. Next to its points stand those of a
+yardstick: the price on Polymarket at that moment, what the other bots of a tournament said together, or, for the next
+value of a public series, plain statistics.
 """
 
 from __future__ import annotations
@@ -118,7 +119,7 @@ def summary(rows: list[dict]) -> list[str]:
         ("points", "The bot"),
         ("free_points", "Its free models alone"),
         ("claude_points", "Claude alone"),
-        ("crowd_points", "The crowd"),
+        ("crowd_points", "The yardstick"),
     ):
         values = [row[name] for row in rows if row.get(name) is not None]
         if values:
@@ -126,7 +127,7 @@ def summary(rows: list[dict]) -> list[str]:
             lines.append(f"{words}: {_mean(values)} a question over {len(values)}; better than chance on {better}.")
     for first, second, words in (
         ("points", "free_points", "What Claude adds"),
-        ("points", "crowd_points", "The bot against the crowd"),
+        ("points", "crowd_points", "The bot against the yardstick"),
     ):
         pairs = [r for r in rows if r.get(first) is not None and r.get(second) is not None]
         if first == "points" and second == "free_points":

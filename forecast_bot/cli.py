@@ -55,7 +55,7 @@ def _parser() -> argparse.ArgumentParser:
     run.set_defaults(command=_run)
 
     again = commands.add_parser("replay", help="forecast closed questions of past rounds as if they were new")
-    again.add_argument("--rounds", required=True, help="study, closed, or names such as polymarket-2026-11-24")
+    again.add_argument("--rounds", required=True, help="study, closed, polymarket-2026-11-24, numbers-2026-11-24")
     again.add_argument("--closed-after", type=date.fromisoformat, default=MODELS_KNOW_UNTIL)
     again.add_argument("--count", type=int, default=20)
     again.add_argument("--skip", type=int, default=0, help="leave out this many of the fixed order first")
@@ -275,13 +275,14 @@ def _seal(forecasts: list, path: Path, settings: Settings, report: list[str], cl
 
 
 def _round(name: str, args, settings: Settings) -> list:
-    """The questions of one past round: a day on Polymarket, or a tournament in which this bot took part."""
+    """The questions of one past round: a day on Polymarket, numbers of a day, or a tournament this bot took part in."""
     import requests
 
-    from forecast_bot import exam, harness, polymarket, replay
+    from forecast_bot import exam, harness, polymarket, replay, series
     from forecast_bot.platform import Platform
 
-    day = polymarket.day_of(name)
+    numbers = series.day_of(name)
+    day = numbers or polymarket.day_of(name)
     if name in (exam.STUDY, exam.CLOSED):  # every version gets the questions that are fair to the newest one
         found = exam.questions(requests.Session(), name, len(harness.versions()))[args.skip : args.skip + args.count]
     elif day:
@@ -289,15 +290,18 @@ def _round(name: str, args, settings: Settings) -> list:
             log.error("the models may know the answers: pick a day after %s", args.closed_after)
             return []
         if exam.is_closed(day):
-            log.error("%s shows questions of the closed half: use --rounds closed, which keeps only totals", day)
+            log.error("%s belongs to the closed half, which nobody may read", day)
             return []
-        found = polymarket.round_questions(requests.Session(), day, args.count, args.skip)
+        if numbers:
+            found = series.round_questions(requests.Session(), day)[args.skip : args.skip + args.count]
+        else:
+            found = polymarket.round_questions(requests.Session(), day, args.count, args.skip)
     else:
         cutoff = datetime.combine(args.closed_after, datetime.min.time(), UTC)
         listed = Platform(settings.metaculus_token).resolved_questions(name)
         found = replay.pick([q for q in listed if q.close_time and q.close_time >= cutoff], args.count, args.skip)
     log.info(
-        "%s: %d questions, %d with what others said", logs.scrub(name), len(found), sum(bool(q.crowd) for q in found)
+        "%s: %d questions, %d with a yardstick", logs.scrub(name), len(found), sum(bool(q.crowd) for q in found)
     )
     return found
 

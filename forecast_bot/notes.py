@@ -161,7 +161,7 @@ def show(row: dict) -> str:
         lines.append(f"WHAT HAPPENED: {row['result']}")
     lines.append(f"THE BOT SAID: {row['answer']}" + _points(row, "points"))
     if row.get("crowd") is not None:
-        lines.append(f"The crowd said: {row['crowd']}" + _points(row, "crowd_points"))
+        lines.append(f"The yardstick said: {row['crowd']}" + _points(row, "crowd_points"))
     lines += [f"  {m['model']}: {m['value']}" + _points(m, "points") for m in row["members"]]
     lines += [f"Claude: {row['claude']}" if row.get("claude") else "", "", "RULES", row["rules"], ""]
     if row.get("yes_means"):

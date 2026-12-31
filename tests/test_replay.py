@@ -92,7 +92,7 @@ def test_the_summary_and_the_worst_misses():
     rows = [row(10, 30, 20, 0), row(-50, -60, -40, -60), row(-20, 60, None, -20), row(40, None, 40, 40)]
     lines = "\n".join(replay.summary(rows))
     assert "The bot: -5.0 points" in lines and "What Claude adds: +6.7 points" in lines and "over 3" in lines
-    assert "against the crowd: -30.0 points" in lines
+    assert "against the yardstick: -30.0 points" in lines
     assert replay.worst(rows, 2) == [rows[2], rows[0]]  # everybody missed the second one
 
 
@@ -156,10 +156,7 @@ def test_the_command_writes_only_sealed_scores(tmp_path, monkeypatch, capfd, key
     monkeypatch.setattr(exam, "has_news", lambda session: True)
     assert cli.main([*command, "--notes", str(out)]) == 0
     said = "".join(capfd.readouterr())
-    assert (
-        "minibench-old: 2 questions, 0 with what others said" in said
-        and "the scores are in the encrypted notes" in said
-    )
+    assert "minibench-old: 2 questions, 0 with a yardstick" in said and "the scores are in the encrypted notes" in said
     assert "SECRET" not in said and "points" not in said and "0.7" not in said
     assert b"SECRET" not in out.read_bytes()
     assert cli.main(["notes", str(out), "--key", str(key), "--worst", "1"]) == 0

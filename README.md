@@ -126,8 +126,11 @@ By default the two free models with the biggest quotas take it, and each keeps i
 versions is not a difference between two models. The run compares itself with the version it has to beat. The verdict is
 better or worse only if the difference is more than luck could do, and the run signs its notes with it.
 
-The exam only has yes/no questions, and it says little about a real round, where most questions ask for a number or a
-choice. For that there is the **rehearsal**: tick `dry_run`, and the bot meets the open questions of the practice area,
+The exam only has yes/no questions, while about half of a real round asks for a number. For those there are rounds such as
+`numbers-2026-11-24`: what will the 10-year yield, the oil price or 28 other public series be about ten days later? The
+yardstick is plain statistics, the last value moved as far as it usually moves. A bot that reads the news should beat it.
+
+How a whole round goes, in every type, only shows in the **rehearsal**: tick `dry_run`, and the bot meets the open questions of the practice area,
 which has every type, as if they had just opened, with live search, its own list of models, and Claude if you tick that
 box. Nothing is posted. Name a tournament such as `minibench` for its closed questions instead. Metaculus shows their
 rules only to bots that forecast them in time, so this works for rounds the bot took part in. With `list_only` ticked too,
