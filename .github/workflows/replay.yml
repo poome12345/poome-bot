@@ -32,7 +32,7 @@ on:
         type: boolean
         default: false
       dry_run:
-        description: Rehearse a round. Closed practice questions, or those of the tournament named above, as if they had just opened
+        description: Rehearse a round. The open practice questions, or closed ones of the tournament named above, as if just opened
         type: boolean
         default: false
 

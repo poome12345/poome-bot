@@ -127,9 +127,11 @@ versions is not a difference between two models. The run compares itself with th
 better or worse only if the difference is more than luck could do, and the run signs its notes with it.
 
 The exam only has yes/no questions, and it says little about a real round, where most questions ask for a number or a
-choice. For that there is the **rehearsal**: tick `dry_run`, name a tournament such as `minibench`, and the bot meets its
-closed questions as if they had just opened, with live search, its own list of models, and Claude if you tick that box.
-In a round the answers come days after the close, so no model can know them yet. Nothing is posted.
+choice. For that there is the **rehearsal**: tick `dry_run`, and the bot meets the open questions of the practice area,
+which has every type, as if they had just opened, with live search, its own list of models, and Claude if you tick that
+box. Nothing is posted. Name a tournament such as `minibench` for its closed questions instead. Metaculus shows their
+rules only to bots that forecast them in time, so this works for rounds the bot took part in. With `list_only` ticked too,
+the run only says which parts of the questions Metaculus sends.
 
 ## The harness
 
@@ -163,7 +165,7 @@ python -m pytest -q                        # offline; uses the real Claude Code 
 ruff check .
 python dev/simulate.py --seeds 40          # whole rounds with a pretend world, and one table
 python -m forecast_bot watch --demo        # the live view with made-up data
-python -m forecast_bot run --dry-run --sample 3 --out x.private.json     # closed questions as if new, posts nothing
+python -m forecast_bot run --dry-run --sample 3 --out x.private.json     # practice questions as if new, posts nothing
 python -m forecast_bot replay --rounds polymarket-2026-12-08 --list      # how many closed questions there are
 ```
 

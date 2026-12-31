@@ -44,7 +44,7 @@ class Outcome:
 
 
 def as_new(question: Question, now: datetime) -> Question:
-    """A closed question as the live bot would have met it: just opened, and without what the others said."""
+    """A question as the live bot would have met it in a round: just opened, and without what the others said."""
     return replace(question, open_time=now, close_time=now + OPEN_FOR, crowd=None, already_forecast=False)
 
 

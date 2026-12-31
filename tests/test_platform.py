@@ -31,7 +31,7 @@ def bare(qid, **extra):
     return {**binary_raw(qid, **extra), "description": None, "resolution_criteria": None, "fine_print": None}
 
 
-def test_every_list_asks_for_the_rules_because_metaculus_leaves_them_out():
+def test_every_list_asks_for_the_rules():
     client, session = platform(lambda m, u, kw: Response(body={"results": [], "next": None}))
     client.open_questions("minibench")
     client.recent_questions("minibench", 5)
@@ -84,27 +84,26 @@ def test_rate_limits_are_retried_and_client_errors_are_not_and_never_repeat_the_
     assert error.value.status == 400 and "0.31" not in str(error.value) and len(session.calls) == 1
 
 
-def test_a_closed_question_gets_what_the_list_left_out():
-    said = {"unweighted": {"latest": {"forecast_values": [0.2, 0.8]}}}
-
-    def answer(method, url, kw):
-        if url.endswith("/posts/"):
-            return Response(body={"results": [post(1, bare(11))]})
-        return Response(body=post(1, binary_raw(11, aggregations=said)))
-
-    client, _ = platform(answer)
-    (found,) = client.recent_questions("minibench", 5)
-    assert found.resolution_criteria and found.crowd == (0.2, 0.8)
-
-
-def test_recent_questions_reads_one_page_of_closed_posts_and_what_the_others_said():
+def test_a_rehearsal_leaves_out_closed_questions_whose_rules_metaculus_keeps_back(caplog):
+    """It shows them only to bots that forecast the question in time. From a title alone there is nothing to learn."""
     raw = binary_raw(11, aggregations={"unweighted": {"latest": {"forecast_values": [0.2, 0.8]}}})
-    client, session = platform(lambda m, u, kw: Response(body={"results": [post(1, raw)], "next": "more"}))
+    listed = {"results": [post(1, raw), post(2, bare(12)), post(3, bare(13))], "next": "more"}
+    client, session = platform(lambda m, u, kw: Response(body=listed))
     (found,) = client.recent_questions("minibench", 5, skip=20)
     assert found.question_id == 11 and found.crowd == (0.2, 0.8)
+    assert "minibench: 2 of 3 left out" in caplog.text
     params = session.calls[0][2]["params"]
     assert len(session.calls) == 1 and params["statuses"] == "closed" and params["with_cp"] == "true"
     assert (params["limit"], params["offset"]) == (5, 20)
+
+
+def test_a_rehearsal_in_the_practice_area_takes_its_open_questions():
+    """They count for nothing and come with their rules, in every type. Members of a group that are over stay out."""
+    members = [binary_raw(11), binary_raw(12, resolution="yes")]
+    group = {"id": 3, "title": "Which one?", "group_of_questions": {"questions": members}}
+    client, session = platform(lambda m, u, kw: Response(body={"results": [group], "next": None}))
+    assert [q.question_id for q in client.recent_questions("bot-testing-area", 5)] == [11]
+    assert session.calls[0][2]["params"]["statuses"] == "open"
 
 
 def tournament(slug, name, start, end):

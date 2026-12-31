@@ -6,6 +6,7 @@ the bot's logs are public.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -13,8 +14,11 @@ from datetime import datetime
 
 import requests
 
+from forecast_bot.config import PRACTICE
 from forecast_bot.logs import SafeError
 from forecast_bot.questions import Question, parse_post, parse_time
+
+log = logging.getLogger(__name__)
 
 API = "https://www.metaculus.com/api"
 WEB = "https://www.metaculus.com"
@@ -22,7 +26,7 @@ PAGE_SIZE = 100
 MAX_PAGES = 30
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 SAFE_STATUSES = {429, 503}  # the server refused the call before acting on it
-WHOLE = {"with_cp": "true", "include_descriptions": "true"}  # without the second one the list leaves out the rules
+WHOLE = {"with_cp": "true", "include_descriptions": "true"}  # Metaculus names the second one for the rules in a list
 
 
 class PlatformError(SafeError):
@@ -95,22 +99,30 @@ class Platform:
         return self.questions(tournament, "open")
 
     def recent_questions(self, tournament: str, count: int, skip: int = 0) -> list[Question]:
-        """The most recently opened closed questions, from one page, with what the other bots said: for a dry run."""
-        params = {"tournaments": tournament, "statuses": "closed", "order_by": "-open_time", **WHOLE}
-        posts = self._request("GET", "/posts/", params={**params, "limit": count, "offset": skip}).json()
-        found = [q for post in posts.get("results", []) for q in parse_post(post, WEB, tournament, crowd=True)]
-        return [q if q.crowd and q.resolution_criteria.strip() else self._whole(q, crowd=True) for q in found]
+        """Questions for a rehearsal, newest first, from one page: closed ones, with what the other bots said.
+
+        Metaculus shows the rules of a closed question only to bots that forecast it in time (dev/fields.py), so the
+        others are left out. The practice area counts for nothing, and there the open questions will do.
+        """
+        params = {"tournaments": tournament, "order_by": "-open_time", "limit": count, "offset": skip, **WHOLE}
+        params["statuses"] = "open" if tournament == PRACTICE else "closed"
+        posts = self._request("GET", "/posts/", params=params).json().get("results", [])
+        listed = [q for post in posts for q in parse_post(post, WEB, tournament, crowd=True) if q.resolution is None]
+        found = [question for question in listed if question.resolution_criteria.strip()]
+        if len(found) < len(listed):
+            left = f"{len(listed) - len(found)} of {len(listed)} left out"
+            log.warning("%s: %s: Metaculus does not show this bot their rules", tournament, left)
+        return found
 
     def with_rules(self, question: Question) -> Question:
-        """The question with its rules. If the list left them out, a bot would forecast from the title alone."""
-        return question if question.resolution_criteria.strip() else self._whole(question)
-
-    def _whole(self, question: Question, crowd: bool = False) -> Question:
+        """The question with its rules. If a list ever leaves them out, a bot would forecast from the title alone."""
+        if question.resolution_criteria.strip():
+            return question
         post = self._request("GET", f"/posts/{question.post_id}/", params=WHOLE).json()
-        parsed = parse_post(post, WEB, question.tournament, crowd=crowd)
+        parsed = parse_post(post, WEB, question.tournament)
         same = next((q for q in parsed if q.question_id == question.question_id), question)
         texts = {name: getattr(same, name) for name in ("description", "resolution_criteria", "fine_print")}
-        return replace(question, crowd=same.crowd, **texts)
+        return replace(question, **texts)
 
     def resolved_questions(self, tournament: str) -> list[Question]:
         """Questions with an answer, and with what the other bots said."""

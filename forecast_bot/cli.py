@@ -49,7 +49,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--dry-run", action="store_true", help="forecast but post nothing")
     run.add_argument("--limit", type=int, help="at most this many questions")
     run.add_argument("--out", type=Path, help="with --dry-run: write the forecasts here (keep this file private)")
-    run.add_argument("--sample", type=int, default=0, help="with --dry-run: this many closed questions, as if new")
+    run.add_argument("--sample", type=int, default=0, help="with --dry-run: this many questions, as if new")
     run.add_argument("--skip", type=int, default=0, help="with --sample: leave out this many of the newest first")
     run.add_argument("--notes", type=Path, help="write encrypted notes here: what the bot read and thought")
     run.set_defaults(command=_run)
@@ -231,11 +231,11 @@ def _run(args, settings: Settings) -> int:
         return 1
     platform = Platform(settings.metaculus_token)
     posted = Posted(settings.state_dir / "posted.json")
-    failures, closed, kept = 0, {}, []
+    failures, real, kept = 0, {}, []
     if args.sample:
         found = (platform.recent_questions(n, args.sample, args.skip) for n in tournaments(platform, settings, now()))
-        closed = {question.question_id: question for questions in found for question in questions}
-        questions = [as_new(question, now()) for question in closed.values()]
+        real = {question.question_id: question for questions in found for question in questions}
+        questions = [as_new(question, now()) for question in real.values()]
     else:
         questions, failures = due_questions(platform, settings, now(), posted)
     log.info("%d questions due", len(questions))
@@ -243,7 +243,7 @@ def _run(args, settings: Settings) -> int:
     forecaster = build_forecaster(settings, claude)
 
     def keep(forecast) -> None:
-        forecast.question = closed.get(forecast.question.question_id, forecast.question)  # with its real dates
+        forecast.question = real.get(forecast.question.question_id, forecast.question)  # with its real dates
         kept.append(forecast)
 
     due = questions[: args.limit]
