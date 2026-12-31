@@ -98,7 +98,7 @@ class World:
         self.done: dict[int, datetime] = {}
         self.chances: dict[int, bool] = {}  # questions a run worked on, and whether any model was up then
         self.used: Counter = Counter()  # free requests by model and day
-        self.dies_after = 0
+        self.dies_after, self.dead = 0, False
         # The owner's plan: a weekly window and a five-hour one, both also filled by the owner's own work.
         self.week, self.session = case.week_starts_at, 0.0
         self.week_reset = START + timedelta(days=self.pick.uniform(3, 7))
@@ -135,7 +135,11 @@ class World:
         live = [q for q in self.questions if q.open_time <= self.now < q.close_time]
         return [replace(q, already_forecast=q.question_id in known) for q in live]
 
+    def with_rules(self, question: Question) -> Question:
+        return replace(question, resolution_criteria="It happens.")
+
     def post_forecast(self, question: Question, payload: dict) -> None:
+        self.still_alive()
         if question.question_id in self.done:
             self.report.twice += 1
         if self.now >= question.close_time:
@@ -150,17 +154,21 @@ class World:
     # the owner's plan
 
     def _catch_up(self) -> None:
-        """The windows that ended, and the work done since the last call."""
-        if self.now >= self.week_reset:
-            self.week, self.week_reset = 0.0, self.week_reset + timedelta(days=7)
-        if self.now >= self.session_reset:
-            self.session, self.session_reset = 0.0, self.now + timedelta(hours=5)
+        """The windows that ended, and the work done since the last call. Each piece fills the window it is in."""
         while self.own_work and self.own_work[0] <= self.now:
-            self.own_work.pop(0)
+            self._turn_over(self.own_work.pop(0))
             self.week += self.pick.uniform(0.002, 0.03)
             self.session += self.pick.uniform(0.02, 0.25)
+        self._turn_over(self.now)
+
+    def _turn_over(self, at: datetime) -> None:
+        if at >= self.week_reset:
+            self.week, self.week_reset = 0.0, self.week_reset + timedelta(days=7)
+        if at >= self.session_reset:
+            self.session, self.session_reset = 0.0, at + timedelta(hours=5)
 
     def ask_claude(self, prompt: str):
+        self.still_alive()
         self._catch_up()
         if self.now < self.stopped_until:
             if self.stop_was_lost:
@@ -200,8 +208,13 @@ class World:
     def _maybe_die(self) -> None:
         if self.dies_after:
             self.dies_after -= 1
-            if not self.dies_after:
-                raise MachineDied
+            self.dead = not self.dies_after
+        self.still_alive()
+
+    def still_alive(self) -> None:
+        """The questions that were waiting for a thread must not go on after the machine is gone."""
+        if self.dead:
+            raise MachineDied
 
     def _files(self, work: Path) -> dict[str, str]:
         return {path.name: path.read_text() for path in work.iterdir()}
@@ -243,7 +256,7 @@ class World:
         while self.now < end:
             if self.outage[0] <= self.now < self.outage[1]:
                 self.now = self.outage[1]
-            self.dies_after = 0
+            self.dies_after, self.dead = 0, False
             if self.pick.random() < self.case.lost_runs:
                 if self.pick.random() < 0.5:  # it never started, and the watchdog has to notice
                     self.report.lost += 1
