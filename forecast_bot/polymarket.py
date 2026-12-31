@@ -30,6 +30,7 @@ MOST_EVENTS = 3000
 OPEN_BEFORE = timedelta(days=1)  # so long before the moment a question must have been open
 SOONEST, LATEST = timedelta(days=2), timedelta(days=18)  # when it was due to end, counted from the moment
 SMALLEST_VOLUME = 20_000  # dollars; a thin market says little
+SETTLED = 0.99  # the final price of the answer that turned out right
 UNSURE = (0.04, 0.96)  # prices outside this leave nothing to forecast
 TRIES_PER_EVENT = 3
 # Kinds of question that the bot tournaments don't ask, or that repeat every hour or day.
@@ -49,18 +50,22 @@ def day_of(name: str) -> date | None:
 def round_questions(session: requests.Session, day: date, count: int, skip: int = 0) -> list[Question]:
     """Up to `count` questions of one round, one from each event, always in the same mixed order."""
     moment = datetime(day.year, day.month, day.day, 15, tzinfo=UTC)
-    seen: Counter = Counter()
-    events = [event for event in _events(session, moment) if _wanted(event, seen)]
+    why: Counter = Counter()  # why events and questions were left out, for the log
+    events = [event for event in _events(session, moment) if _wanted(event, why)]
     events.sort(key=lambda event: hashlib.sha256(str(event.get("id")).encode()).hexdigest())
     found: list[Question] = []
     for event in events:
         if len(found) >= skip + count:
             break
-        question = _question(session, event, moment)
+        question = _question(session, event, moment, why)
         if question:
             found.append(question)
-    log.info("%d events were open on %s, %d of a kind the bot is asked about", sum(seen.values()), day, len(events))
+    log.info("%s: %d events of a kind the bot is asked about; left out: %s", day, len(events), _words(why))
     return found[skip:]
+
+
+def _words(why: Counter) -> str:
+    return ", ".join(f"{count} {reason}" for reason, count in why.most_common()) or "nothing"
 
 
 def _events(session: requests.Session, moment: datetime) -> Iterator[dict]:
@@ -80,20 +85,27 @@ def _events(session: requests.Session, moment: datetime) -> Iterator[dict]:
             return
 
 
-def _wanted(event: dict, seen: Counter) -> bool:
-    tags = {str(tag.get("slug") or "").lower() for tag in event.get("tags") or [] if isinstance(tag, dict)}
-    wanted = not tags & LEFT_OUT
-    seen[wanted] += 1
-    return wanted
+def _wanted(event: dict, why: Counter) -> bool:
+    tags = [str(tag.get("slug") or "").lower() for tag in event.get("tags") or [] if isinstance(tag, dict)]
+    other = next((tag for tag in tags if tag in LEFT_OUT), None)
+    if other:
+        why[f"events tagged {other}"] += 1
+    return not other
 
 
-def _question(session: requests.Session, event: dict, moment: datetime) -> Question | None:
+def _question(session: requests.Session, event: dict, moment: datetime, why: Counter) -> Question | None:
     """One question of the event whose outcome was in doubt at the moment, chosen by a fixed order and not by eye."""
-    able = [(market, result) for market in event.get("markets") or [] if (result := _result(market, moment))]
+    able = []
+    for market in event.get("markets") or []:
+        try:
+            able.append((market, _result(market, moment)))
+        except Unfit as reason:
+            why[str(reason)] += 1
     able.sort(key=lambda pair: hashlib.sha256(str(pair[0].get("id")).encode()).hexdigest())
     for market, result in able[:TRIES_PER_EVENT]:
         price = _price(session, _list(market.get("clobTokenIds"))[0], moment)
         if price is None or not UNSURE[0] <= price <= UNSURE[1]:
+            why["without a price" if price is None else "as good as settled"] += 1
             continue
         return Question(
             post_id=0,
@@ -111,24 +123,34 @@ def _question(session: requests.Session, event: dict, moment: datetime) -> Quest
     return None
 
 
-def _result(market: dict, moment: datetime) -> str | None:
-    """ "yes" or "no" for a question that was open at the moment, has a clear outcome and was traded enough."""
+class Unfit(ValueError):
+    """Why a question can't be used."""
+
+
+def _result(market: dict, moment: datetime) -> str:
+    """"yes" or "no" for a question that was open at the moment, has a clear outcome and was traded enough."""
     try:
         start, due = parse_time(market.get("startDate")), parse_time(market.get("endDate"))
         ended = parse_time(re.sub(r"([+-]\d{2})$", r"\1:00", str(market.get("closedTime") or "")))
         prices = [float(price) for price in _list(market.get("outcomePrices"))]
         volume = float(market.get("volumeNum") or market.get("volume") or 0)
     except (TypeError, ValueError):
-        return None
-    if _list(market.get("outcomes")) != ["Yes", "No"] or sorted(prices) != [0.0, 1.0]:
-        return None
-    if not start or not due or not _list(market.get("clobTokenIds")) or not str(market.get("id", "")).isdigit():
-        return None
-    if start > moment - OPEN_BEFORE or not moment + SOONEST <= due <= moment + LATEST or volume < SMALLEST_VOLUME:
-        return None
-    if ended is None or ended <= moment:  # decided already, or nobody knows when
-        return None
-    return "yes" if prices[0] == 1.0 else "no"
+        raise Unfit("unreadable") from None
+    if _list(market.get("outcomes")) != ["Yes", "No"] or len(prices) != 2:
+        raise Unfit("not yes or no")
+    if max(prices) < SETTLED or min(prices) > 1 - SETTLED:
+        raise Unfit("without a clear answer")
+    if not _list(market.get("clobTokenIds")) or not str(market.get("id", "")).isdigit():
+        raise Unfit("without an id")
+    if not start or start > moment - OPEN_BEFORE:
+        raise Unfit("opened too late")
+    if not due or not moment + SOONEST <= due <= moment + LATEST:
+        raise Unfit("due outside the two weeks")
+    if not ended or ended <= moment:
+        raise Unfit("decided before that day")
+    if volume < SMALLEST_VOLUME:
+        raise Unfit("hardly traded")
+    return "yes" if prices[0] >= SETTLED else "no"
 
 
 def _price(session: requests.Session, token: str, moment: datetime) -> float | None:
