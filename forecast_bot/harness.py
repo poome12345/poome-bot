@@ -159,7 +159,12 @@ def _repaired(line: dict, root: Path) -> list[str]:
     name, test = f"version {line['version']}", str(line.get("test") or "")
     tests = "".join(path.read_text(encoding="utf-8") for path in (root / "tests").glob("test_*.py"))
     broken = [] if test and f"def {test}(" in tests else [f"{name} is a repair without the test that failed before it"]
-    return broken + ([] if line.get("supervisor") == "go" else [f"{name} is a repair without a go from the supervisor"])
+    return broken + ([] if _checked(line) else [f"{name} is a repair without a go from the supervisor for this brain"])
+
+
+def _checked(line: dict) -> bool:
+    """A go is for one state of the bot. If the bot changed after the supervisor saw it, the go is worth nothing."""
+    return line.get("supervisor") == f"go {line['brain']}"
 
 
 def _earned(line: dict, found: list[dict]) -> list[str]:
@@ -172,8 +177,8 @@ def _earned(line: dict, found: list[dict]) -> list[str]:
         broken.append(f"{name} was kept, but only the small models took the exam")
     if line.get("grounds") not in GROUNDS or (line.get("grounds") == "evidence" and not line.get("source")):
         broken.append(f"{name}: say on what grounds it was kept ({', '.join(GROUNDS)}; evidence needs a source)")
-    if line.get("supervisor") != "go":
-        broken.append(f"{name} was kept without a go from the supervisor")
+    if not _checked(line):
+        broken.append(f"{name} was kept without a go from the supervisor for this brain")
     return broken
 
 

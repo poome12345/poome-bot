@@ -69,14 +69,15 @@ def test_the_list_of_versions_keeps_the_order_of_things(lines, said):
 def test_a_version_is_kept_only_after_the_whole_exam_and_a_check():
     first = line(1, KEPT, runs={"study-small": 1, "closed-small": 2})
     proof = {"study-small": 3, "closed-small": 4, "study-real": 5}
-    good = line(2, KEPT, runs=proof, grounds="score", supervisor="go")
+    good = line(2, KEPT, runs=proof, grounds="score", supervisor=f"go {BRAIN}")
     assert harness._ledger([first, good, line(3, against=2)], harness.ROOT) == []
     for change, said in (
         ({"runs": {"study-small": 3, "study-real": 5}}, "without a comparison on the closed half"),
         ({"runs": {"study-small": 3, "closed-small": 4}}, "only the small models took the exam"),
         ({"grounds": "a feeling"}, "on what grounds"),
         ({"grounds": "evidence"}, "evidence needs a source"),
-        ({"supervisor": "stop"}, "without a go from the supervisor"),
+        ({"supervisor": f"stop {BRAIN}"}, "without a go from the supervisor"),
+        ({"supervisor": f"go {'c' * 12}"}, "without a go from the supervisor"),  # it saw another state of the bot
     ):
         (broken,) = harness._ledger([first, good | change], harness.ROOT)
         assert said in broken
@@ -90,12 +91,13 @@ def test_a_repair_may_come_in_between_with_its_test_and_a_go(project):
     (root / "tests").mkdir()
     (root / "tests" / "test_x.py").write_text("def test_the_crash_is_gone():\n    pass\n")
     first, trial = line(1, KEPT), line(2)
-    good = line(3, REPAIR, test="test_the_crash_is_gone", supervisor="go")
+    good = line(3, REPAIR, test="test_the_crash_is_gone", supervisor=f"go {BRAIN}")
     assert harness._ledger([first, trial, good], root) == []
     (missing,) = harness._ledger([first, trial, good | {"test": "test_nothing"}], root)
     assert "without the test that failed before it" in missing
-    (unseen,) = harness._ledger([first, trial, good | {"supervisor": ""}], root)
-    assert "without a go" in unseen
+    for said in ("", "go", f"go {'c' * 12}"):  # a go is for one state of the bot, and for nothing that came later
+        (unseen,) = harness._ledger([first, trial, good | {"supervisor": said}], root)
+        assert "without a go" in unseen
 
 
 def test_a_run_is_believed_only_with_its_own_receipt(monkeypatch):
