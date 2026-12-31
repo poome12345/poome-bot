@@ -111,6 +111,8 @@ def test_a_replay_reads_only_what_is_dated_before_the_day_replayed():
     live = Engine("live only", [Hit("Hit", "https://a.example.com/1", "", "")])
     old = Archive("old", [Hit(f"O{i}", f"https://o.example.com/{i}", "words " * 400, "2026-12-20") for i in range(8)])
     old.hits.insert(0, Hit("Price", "https://www.polymarket.com/event/x", "Yes 80%", "2026-12-20"))
+    old.hits.insert(1, Hit("Copy", "https://polyinsider.io/x", "Yes 80%", "2026-12-20"))
+    old.hits.insert(2, Hit("News", "https://news.example.com/x", "Kalshi traders say 80%.", "2026-12-20"))
     news = FakeAskNews()
     r = researcher(engines=[live, old], asknews=news, fred_api_key="k", reader=Reader({}))
     past = datetime(2026, 12, 22, 15, tzinfo=UTC)

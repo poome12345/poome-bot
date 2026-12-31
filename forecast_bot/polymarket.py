@@ -38,6 +38,12 @@ SMALLEST_VOLUME = 10_000  # dollars; a thin market says little
 SETTLED = 0.99  # the final price of the answer that turned out right
 UNSURE = (0.04, 0.96)  # prices outside this leave nothing to forecast
 TRIES_PER_EVENT = 3
+MOST_ALIKE = 2  # questions about the same thing; more of them would all be right or wrong together
+SHARED_WORDS = 3  # so many words in common make two questions alike
+_PLAIN = set(
+    "will the next most least more than before after between with from into over under above below there exactly "
+    "january february march april june july august september october november december".split()
+)
 OLDEST_PRICE = 3 * 86_400  # seconds; an older price says that nobody traded
 # Kinds of question that the bot tournaments don't ask, or that repeat every hour or day.
 LEFT_OUT = {
@@ -60,14 +66,29 @@ def round_questions(session: requests.Session, day: date, count: int, skip: int 
     events = [event for event in _events(session, moment) if _wanted(event, why)]
     events.sort(key=lambda event: hashlib.sha256(str(event.get("id")).encode()).hexdigest())
     found: list[Question] = []
+    topics: list[set[str]] = []
     for event in events:
         if len(found) >= skip + count:
             break
+        if sum(len(_topic(event) & other) >= SHARED_WORDS for other in topics) >= MOST_ALIKE:
+            why["events too much like two others"] += 1
+            continue
         question = _question(session, event, moment, why)
         if question:
             found.append(question)
+            topics.append(_topic(event) | _words_of(question.title))
     log.info("%s: %d events of a kind the bot is asked about; left out: %s", day, len(events), _words(why))
     return found[skip:]
+
+
+def _topic(event: dict) -> set[str]:
+    """The words that say what an event is about: those of its title and of its first question."""
+    markets = event.get("markets") or [{}]
+    return _words_of(f"{event.get('title') or ''} {markets[0].get('question') or ''}")
+
+
+def _words_of(text: str) -> set[str]:
+    return {word for word in re.findall(r"[^\W\d_]{4,}", text.lower()) if word not in _PLAIN}
 
 
 def _words(why: Counter) -> str:

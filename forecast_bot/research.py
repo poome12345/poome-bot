@@ -53,12 +53,17 @@ PAGE_SECONDS = 40.0
 NAMED_PAGES = 3
 FIRST_PAGES = 3
 FOLLOW_PAGES = 5
-MARKET_HOSTS = ("polymarket.com", "manifold.markets", "kalshi.com")  # a replay is measured against their prices
 NEWS_ITEMS = 10
 NEWS_LOOKBACK_DAYS = 30
 GOOGLE_NEWS = "https://news.google.com/rss/search"
 WIKIPEDIA = "https://en.wikipedia.org/w/api.php"
 _URL = re.compile(r"https?://[^\s)\]>\"']+")
+# A replay is measured against the price on a prediction market, so a page that quotes one would tell the bot the answer
+# to the comparison. Many sites do nothing else than copy these prices.
+_MARKET_PAGE = re.compile(
+    r"polymarket|kalshi|manifold\.markets|metaculus|//(?:www\.)?poly(?:forecast|insider|says)|traders currently imply",
+    re.IGNORECASE,
+)
 _STOPWORDS = set(
     "a an the of in on at by for to from will be is are was were and or than more less before after "
     "any with this that what which who how many much does do did between".split()
@@ -230,7 +235,7 @@ class Researcher:
         able = [engine for engine in self.engines if hasattr(engine, "archive")]
         jobs = [(engine.name, lambda e=engine, q=query: e.archive(q, as_of)) for query in queries for engine in able]
         found = _merged(self._all(jobs, SEARCH_SECONDS))
-        hits = [hit for hit in found if not host(hit.url).endswith(MARKET_HOSTS)]
+        hits = [hit for hit in found if not _MARKET_PAGE.search(f"{hit.title} {hit.url} {hit.snippet}")]
         return [
             Source(PAGE, hit.title, hit.url, hit.published, hit.snippet)
             if rank < page_count
@@ -285,8 +290,10 @@ class Researcher:
             time.sleep(4)
         response.raise_for_status()
         found = headlines_from_rss(response.text, NEWS_ITEMS)
+        if as_of is None:
+            return found
         # The feed's own date filter works by the day, so the last day before `as_of` is checked again here.
-        return [h for h in found if as_of is None or (h.date and h.date < f"{as_of:%Y-%m-%d}")]
+        return [h for h in found if h.date and h.date < f"{as_of:%Y-%m-%d}" and not _MARKET_PAGE.search(h.title)]
 
     def _wikipedia(self, question: Question) -> list[Source]:
         response = self.session.get(

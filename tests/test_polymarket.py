@@ -122,3 +122,14 @@ def test_a_price_must_be_from_before_the_moment_and_not_too_old(monkeypatch):
     assert [polymarket._price(session, name, MOMENT) for name in answers] == [None, None, None, 0.4]
     busy = [Response(429, body={}), answers["good"]]
     assert polymarket._price(Session(lambda m, u, kw: busy.pop(0)), "good", MOMENT) == 0.4 and waits[-1] == 5
+
+
+def test_at_most_two_questions_are_about_the_same_thing():
+    parties = ["Will PP win Cádiz", "Will Vox win Murcia", "Will Sumar win Madrid", "Will PSOE win Seville"]
+    events = [
+        event(i, market(10 * i, question=f"{party} in the 2026 Spanish general election?"))
+        for i, party in enumerate(parties, start=1)
+    ]
+    events.append(event(9, market(90, question="Will a governor resign over the budget?")))
+    found = polymarket.round_questions(service(events), DAY, 9)
+    assert sum("Spanish" in q.title for q in found) == 2 and len(found) == 3
