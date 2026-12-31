@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -11,9 +12,15 @@ from .fakes import NOW, question
 
 
 class FakePlatform:
-    def __init__(self, refuse_forecast=(), refuse_comment=()):
+    def __init__(self, refuse_forecast=(), refuse_comment=(), hide_rules=()):
         self.posted = []
         self.refuse_forecast, self.refuse_comment = set(refuse_forecast), set(refuse_comment)
+        self.hide_rules = set(hide_rules)
+
+    def with_rules(self, q):
+        if q.question_id in self.hide_rules:
+            raise RuntimeError("the answer repeats 0.3123")
+        return replace(q, resolution_criteria="It rains.")
 
     def post_forecast(self, q, payload):
         if q.question_id in self.refuse_forecast:
@@ -92,6 +99,24 @@ def test_one_failure_does_not_stop_the_rest_and_nothing_shows_the_forecast(play,
     assert [p[:2] for p in platform.posted] == [("forecast", 4), ("forecast", 5), ("comment", 5)]
     assert posted.ids == {4, 5}  # a forecast whose comment failed is still made and is never repeated
     assert "0.31" not in summary + caplog.text and "31.2" not in summary + caplog.text
+
+
+def test_a_question_waits_for_its_rules_as_long_as_there_is_time(play, caplog):
+    """A forecast from the title alone is a guess, and a posted forecast is never repeated."""
+    outcomes, platform, forecaster, posted, _ = play([closing(1, 0.8), closing(2, 3)], FakePlatform(hide_rules={1, 2}))
+    assert forecaster.seen == [1] and posted.ids == {1}  # the first one closes before the next run
+    assert [o.ok for o in outcomes] == [True, False] and "waits for the next run: its rules" in outcomes[1].status
+    assert "without its rules" in caplog.text and "0.31" not in caplog.text
+
+
+def test_the_model_gets_the_rules_and_the_report_counts_them(play):
+    class Reads(FakeForecaster):
+        def forecast(self, q, as_of=None):
+            assert q.resolution_criteria == "It rains."
+            return super().forecast(q, as_of)
+
+    outcomes, *_ = play([closing(1, 5)], forecaster=Reads())
+    assert outcomes[0].ok and run.rules_read(outcomes) == "Questions with their rules: 1 of 1."
 
 
 def test_a_forecast_that_can_not_be_noted_is_still_posted_with_its_comment(play, monkeypatch):

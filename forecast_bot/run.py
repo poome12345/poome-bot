@@ -21,6 +21,7 @@ from forecast_bot.questions import Question
 log = logging.getLogger(__name__)
 
 OPEN_FOR = timedelta(hours=3)  # in a round
+LAST_CHANCE = timedelta(minutes=90)  # with less time left there may be no next run
 
 
 @dataclass
@@ -69,6 +70,13 @@ def forecast_all(
         if clock() > stop_at:
             return Outcome(question, "waits for the next run: this one is out of time")
         try:
+            question = platform.with_rules(question)
+        except Exception as error:
+            if question.close_time and question.close_time - clock() > LAST_CHANCE:
+                status = f"waits for the next run: its rules can't be read ({describe(error)})"
+                return Outcome(question, status, ok=False)
+            log.warning("question %d: forecast without its rules: %s", question.question_id, describe(error))
+        try:
             forecast = forecaster.forecast(question)
         except ForecastError as error:
             return Outcome(question, f"nothing posted: {error}", ok=False)
@@ -111,6 +119,13 @@ def _post(platform: Platform, posted: Posted, forecast: Forecast) -> Outcome:
 def _outcome(forecast: Forecast, status: str, ok: bool = True) -> Outcome:
     models = tuple(member.model for member in forecast.members)
     return Outcome(forecast.question, status, ok, models, forecast.claude)
+
+
+def rules_read(outcomes: list[Outcome]) -> str:
+    """How many forecasts were made with the question's rules at hand. It has to be all of them."""
+    made = [outcome for outcome in outcomes if outcome.models]
+    known = sum(bool(outcome.question.resolution_criteria.strip()) for outcome in made)
+    return f"Questions with their rules: {known} of {len(made)}."
 
 
 def write_summary(outcomes: list[Outcome], notes: list[str]) -> None:

@@ -221,7 +221,7 @@ def _plan_test(args, settings: Settings) -> int:
 def _run(args, settings: Settings) -> int:
     from forecast_bot.due import Posted, due_questions, tournaments
     from forecast_bot.platform import Platform
-    from forecast_bot.run import as_new, forecast_all, write_summary
+    from forecast_bot.run import as_new, forecast_all, rules_read, write_summary
 
     if (args.sample or args.out) and not args.dry_run:
         log.error("--sample and --out need --dry-run")
@@ -248,7 +248,7 @@ def _run(args, settings: Settings) -> int:
 
     due = questions[: args.limit]
     outcomes = forecast_all(settings, platform, forecaster, due, posted, now, args.out, args.dry_run, keep)
-    notes = [*_report(forecaster), *sorted(claude.guard.notes)]
+    notes = [*_report(forecaster), *([rules_read(outcomes)] if outcomes else []), *sorted(claude.guard.notes)]
     for note in notes:
         log.info(note)
     write_summary(outcomes, notes)

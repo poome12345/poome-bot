@@ -26,6 +26,36 @@ def test_token_header_and_pagination_until_the_last_page():
     assert params["tournaments"] == "minibench" and params["statuses"] == "open" and params["with_cp"] == "true"
 
 
+def bare(qid, **extra):
+    """A question as the list sends it unless it is told otherwise: without its rules."""
+    return {**binary_raw(qid, **extra), "description": None, "resolution_criteria": None, "fine_print": None}
+
+
+def test_every_list_asks_for_the_rules_because_metaculus_leaves_them_out():
+    client, session = platform(lambda m, u, kw: Response(body={"results": [], "next": None}))
+    client.open_questions("minibench")
+    client.recent_questions("minibench", 5)
+    client.resolved_questions("minibench")
+    asked = [call[2]["params"] for call in session.calls]
+    assert len(asked) == 3 and all(params["include_descriptions"] == "true" for params in asked)
+
+
+def test_rules_that_are_missing_all_the_same_are_fetched_from_the_question_itself():
+    whole = {"id": 3, "title": "Which one?", "group_of_questions": {"questions": [binary_raw(11), binary_raw(12)]}}
+    client, session = platform(lambda m, u, kw: Response(body=whole))
+    left_out = question(post_id=3, question_id=12, resolution_criteria=" ", tournament="minibench")
+    found = client.with_rules(left_out)
+    assert found.resolution_criteria == "Resolves per https://example.org/rain." and found.description
+    assert (found.title, found.tournament, found.question_id) == ("Test question", "minibench", 12)
+    assert [call[1] for call in session.calls] == ["https://www.metaculus.com/api/posts/3/"]
+    assert client.with_rules(found) is found and len(session.calls) == 1  # they are here already
+
+
+def test_a_question_that_has_no_rules_anywhere_stays_as_it_is():
+    client, _ = platform(lambda m, u, kw: Response(body=post(1, bare(10))))
+    assert client.with_rules(question()).resolution_criteria == ""
+
+
 def test_an_empty_page_ends_the_walk_even_with_a_next_link():
     client, session = platform(lambda m, u, kw: Response(body={"results": [], "next": "more"}))
     assert client.open_questions("series-2") == []
@@ -52,6 +82,19 @@ def test_rate_limits_are_retried_and_client_errors_are_not_and_never_repeat_the_
     with pytest.raises(PlatformError) as error:
         client.post_forecast(question(), {"probability_yes": 0.31})
     assert error.value.status == 400 and "0.31" not in str(error.value) and len(session.calls) == 1
+
+
+def test_a_closed_question_gets_what_the_list_left_out():
+    said = {"unweighted": {"latest": {"forecast_values": [0.2, 0.8]}}}
+
+    def answer(method, url, kw):
+        if url.endswith("/posts/"):
+            return Response(body={"results": [post(1, bare(11))]})
+        return Response(body=post(1, binary_raw(11, aggregations=said)))
+
+    client, _ = platform(answer)
+    (found,) = client.recent_questions("minibench", 5)
+    assert found.resolution_criteria and found.crowd == (0.2, 0.8)
 
 
 def test_recent_questions_reads_one_page_of_closed_posts_and_what_the_others_said():

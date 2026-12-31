@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import datetime
 
 import requests
@@ -21,6 +22,7 @@ PAGE_SIZE = 100
 MAX_PAGES = 30
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 SAFE_STATUSES = {429, 503}  # the server refused the call before acting on it
+WHOLE = {"with_cp": "true", "include_descriptions": "true"}  # without the second one the list leaves out the rules
 
 
 class PlatformError(SafeError):
@@ -86,7 +88,7 @@ class Platform:
                 return
 
     def questions(self, tournament: str, status: str, **filters) -> list[Question]:
-        params = {"tournaments": tournament, "statuses": status, "with_cp": "true", **filters}
+        params = {"tournaments": tournament, "statuses": status, **WHOLE, **filters}
         return [question for post in self.posts(params) for question in parse_post(post, WEB, tournament)]
 
     def open_questions(self, tournament: str) -> list[Question]:
@@ -94,13 +96,25 @@ class Platform:
 
     def recent_questions(self, tournament: str, count: int, skip: int = 0) -> list[Question]:
         """The most recently opened closed questions, from one page, with what the other bots said: for a dry run."""
-        params = {"tournaments": tournament, "statuses": "closed", "order_by": "-open_time", "with_cp": "true"}
+        params = {"tournaments": tournament, "statuses": "closed", "order_by": "-open_time", **WHOLE}
         posts = self._request("GET", "/posts/", params={**params, "limit": count, "offset": skip}).json()
-        return [q for post in posts.get("results", []) for q in parse_post(post, WEB, tournament, crowd=True)]
+        found = [q for post in posts.get("results", []) for q in parse_post(post, WEB, tournament, crowd=True)]
+        return [q if q.crowd and q.resolution_criteria.strip() else self._whole(q, crowd=True) for q in found]
+
+    def with_rules(self, question: Question) -> Question:
+        """The question with its rules. If the list left them out, a bot would forecast from the title alone."""
+        return question if question.resolution_criteria.strip() else self._whole(question)
+
+    def _whole(self, question: Question, crowd: bool = False) -> Question:
+        post = self._request("GET", f"/posts/{question.post_id}/", params=WHOLE).json()
+        parsed = parse_post(post, WEB, question.tournament, crowd=crowd)
+        same = next((q for q in parsed if q.question_id == question.question_id), question)
+        texts = {name: getattr(same, name) for name in ("description", "resolution_criteria", "fine_print")}
+        return replace(question, crowd=same.crowd, **texts)
 
     def resolved_questions(self, tournament: str) -> list[Question]:
         """Questions with an answer, and with what the other bots said."""
-        posts = self.posts({"tournaments": tournament, "statuses": "resolved", "with_cp": "true"})
+        posts = self.posts({"tournaments": tournament, "statuses": "resolved", **WHOLE})
         found = [question for post in posts for question in parse_post(post, WEB, tournament, crowd=True)]
         return [question for question in found if question.resolution is not None]
 
