@@ -8,6 +8,7 @@ import re
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -19,7 +20,15 @@ import requests
 from forecast_bot.llm import RateLimiter
 from forecast_bot.logs import describe
 from forecast_bot.questions import CONTINUOUS, Question
-from forecast_bot.websearch import SKIP_HOSTS, USER_AGENT, Hit, PageFetcher, SearchUnavailable
+from forecast_bot.websearch import (
+    COPY_SECONDS,
+    SKIP_HOSTS,
+    SNIPPET_CHARS,
+    USER_AGENT,
+    Hit,
+    PageFetcher,
+    SearchUnavailable,
+)
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +47,7 @@ SHOWN_CHARS = {
 
 HELD_CHARS = 60_000  # how much of a page is kept, so that quotes can be checked against more than the model saw
 PROMPT_CHARS = 70_000
-FIRST_SECONDS = 85.0  # the longest the first search may take, whatever a source does
+FIRST_SECONDS = 120.0  # the longest the first search may take, whatever a source does
 SEARCH_SECONDS = 40.0
 PAGE_SECONDS = 40.0
 NAMED_PAGES = 3
@@ -89,6 +98,35 @@ def gather(jobs: Iterable[tuple[str, Callable]], seconds: float) -> list:
     return list(results)
 
 
+class Tally:
+    """What worked in a run, in numbers that are safe to publish. A source that is dead for weeks shows up here."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._asked: Counter = Counter()
+        self._gave: Counter = Counter()
+        self._pages: Counter = Counter()
+
+    def source(self, name: str, found: object) -> None:
+        with self._lock:
+            self._asked[name] += 1
+            self._gave[name] += bool(found)
+
+    def page(self, how: str) -> None:
+        with self._lock:
+            self._pages[how] += 1
+
+    def lines(self) -> list[str]:
+        with self._lock:
+            sources = ", ".join(f"{name} {self._gave[name]} of {asked}" for name, asked in self._asked.items())
+            pages = ", ".join(f"{self._pages[how]} {how}" for how in (DIRECT, COPY, UNREAD))
+            lines = [f"Searches that found something: {sources}."] if sources else []
+            return lines + ([f"Web pages: {pages}."] if self._pages else [])
+
+
+DIRECT, COPY, UNREAD = "read directly", "read through Keenable", "not readable"
+
+
 class AskNews:
     """AskNews, when its keys exist. Its free plan takes one call every ten seconds."""
 
@@ -114,7 +152,8 @@ class AskNews:
 class Researcher:
     """`first` looks everywhere at once for one question; `follow` runs the searches that a model asked for.
 
-    With `as_of` set (backtests) only news dated before that moment is read, so no source can show the outcome.
+    With `as_of` set (replays) only pages and news dated before that day are read, so no source can show the outcome.
+    A replay sees less than the live bot: not the page a question names, no market prices and no data series.
     """
 
     def __init__(
@@ -124,18 +163,33 @@ class Researcher:
         asknews: AskNews | None = None,
         fred_api_key: str = "",
         fetcher: PageFetcher | None = None,
+        reader=None,
     ) -> None:
         self.session = session
         self.engines = list(engines)
         self.asknews = asknews
         self.fred_api_key = fred_api_key
         self.fetcher = fetcher or PageFetcher(session)
+        self.reader = reader  # reads the pages that the fetcher could not
+        self.tally = Tally()
+
+    def report(self) -> list[str]:
+        return self.tally.lines()
+
+    def _all(self, jobs: list[tuple[str, Callable]], seconds: float) -> list:
+        """`gather`, with a note of which source found something."""
+        results = gather(jobs, seconds)
+        for (name, _), result in zip(jobs, results, strict=True):
+            self.tally.source(name, result)
+        return results
 
     def first(self, question: Question, as_of: datetime | None, today: datetime) -> list[Source]:
         jobs = [("Google News", lambda: self._headlines(question.title, as_of, today))]
         if self.asknews:
             jobs.append(("AskNews archive", lambda: self.asknews.archive(question.title, as_of)))
-        if as_of is None:
+        if as_of is not None:
+            jobs.append(("Web archive", lambda: self._archive(web_queries(question.title, today), FIRST_PAGES, as_of)))
+        else:
             jobs += [
                 ("The pages the question names", lambda: self._named_pages(question)),
                 ("Web search", lambda: self._search(web_queries(question.title, today), FIRST_PAGES)),
@@ -147,41 +201,65 @@ class Researcher:
                 jobs.append(("AskNews", lambda: self.asknews.latest(question.title)))
             if self.fred_api_key and question.type in CONTINUOUS:
                 jobs.append(("FRED", lambda: self._fred(question)))
-        return _joined(gather(jobs, FIRST_SECONDS))
+        return _joined(self._all(jobs, FIRST_SECONDS))
 
     def follow(
         self, searches: Iterable[str], pages: Iterable[str], as_of: datetime | None, today: datetime
     ) -> list[Source]:
         searches, pages = list(searches), list(pages)
         if as_of is not None:
-            jobs = [("Google News", lambda q=query: self._headlines(q, as_of, today)) for query in searches]
-            return _joined(gather(jobs, SEARCH_SECONDS))
+            jobs = [("Web archive", lambda: self._archive(searches, FOLLOW_PAGES, as_of))] if searches else []
+            jobs += [("Google News", lambda q=query: self._headlines(q, as_of, today)) for query in searches]
+            return _joined(self._all(jobs, SEARCH_SECONDS + 5))
         jobs = [("Web search", lambda: self._search(searches, FOLLOW_PAGES))] if searches else []
         if pages:
             jobs.append(("Planned pages", lambda: self._read([Hit(url, url, "", "") for url in pages])))
-        return _joined(gather(jobs, SEARCH_SECONDS + PAGE_SECONDS))
+        return _joined(self._all(jobs, SEARCH_SECONDS + PAGE_SECONDS + COPY_SECONDS))
 
     def _search(self, queries: list[str], page_count: int) -> list[Source]:
         """Every query on every engine, merged, with the best pages read in full."""
         jobs = [(engine.name, lambda e=engine, q=query: e.search(q)) for query in queries for engine in self.engines]
-        lists = [hits for hits in gather(jobs, SEARCH_SECONDS) if hits]
-        merged: dict[str, Hit] = {}
-        for rank in range(max(map(len, lists), default=0)):  # in turn, so that every query contributes
-            for hits in lists:
-                if rank < len(hits):
-                    merged.setdefault(hits[rank].url.split("#")[0], hits[rank])
-        hits = list(merged.values())
+        hits = _merged(self._all(jobs, SEARCH_SECONDS))
         pages = self._read(hits[: page_count + 2])[:page_count]  # two spare ones for pages that refuse
         read = {page.url for page in pages}
         return pages + [Source(RESULT, h.title, h.url, h.published, h.snippet) for h in hits if h.url not in read][:30]
 
-    def _read(self, hits: list[Hit], kind: str = PAGE) -> list[Source]:
-        texts = gather([("A page", lambda url=hit.url: self.fetcher.text(url)) for hit in hits], PAGE_SECONDS)
+    def _archive(self, queries: list[str], page_count: int, as_of: datetime) -> list[Source]:
+        """The same for a replay: extracts of pages from before `as_of`, because the pages themselves show today."""
+        able = [engine for engine in self.engines if hasattr(engine, "archive")]
+        jobs = [(engine.name, lambda e=engine, q=query: e.archive(q, as_of)) for query in queries for engine in able]
+        hits = _merged(self._all(jobs, SEARCH_SECONDS))
         return [
-            Source(kind, hit.title, hit.url, hit.published, text[:HELD_CHARS])
-            for hit, text in zip(hits, texts, strict=True)
-            if text
+            Source(PAGE, hit.title, hit.url, hit.published, hit.snippet)
+            if rank < page_count
+            else Source(RESULT, hit.title, hit.url, hit.published, hit.snippet[:SNIPPET_CHARS])
+            for rank, hit in enumerate(hits[: page_count + 30])
         ]
+
+    def _read(self, hits: list[Hit], kind: str = PAGE) -> list[Source]:
+        """The pages as text. What a site refuses to this bot is asked from Keenable, which reads pages as a service."""
+        texts = gather([("A page", lambda url=hit.url: self.fetcher.text(url)) for hit in hits], PAGE_SECONDS)
+        copies = self._copies([hit.url for hit, text in zip(hits, texts, strict=True) if not text])
+        pages = []
+        for hit, text in zip(hits, texts, strict=True):
+            copy = copies.get(hit.url, "")
+            self.tally.page(DIRECT if text else COPY if copy else UNREAD)
+            if text or copy:
+                pages.append(Source(kind, hit.title, hit.url, hit.published, (text or copy)[:HELD_CHARS]))
+        return pages
+
+    def _copies(self, urls: list[str]) -> dict[str, str]:
+        if not self.reader or not urls:
+            return {}
+        public = [url for url in urls if self._is_public(url)]  # a private address is nobody else's business
+        return gather([(self.reader.name, lambda: self.reader.texts(public))], COPY_SECONDS + 5)[0] or {}
+
+    def _is_public(self, url: str) -> bool:
+        try:
+            self.fetcher.check_public(url)
+        except (OSError, ValueError):
+            return False
+        return True
 
     def _named_pages(self, question: Question) -> list[Source]:
         text = " ".join((question.resolution_criteria, question.fine_print, question.description))
@@ -270,6 +348,17 @@ class Researcher:
             title = f"{series['id']} ({series['title']}, {series.get('units', '')})"
             found.append(Source(SERIES, title, f"https://fred.stlouisfed.org/series/{series['id']}", "", values))
         return found
+
+
+def _merged(lists: list) -> list[Hit]:
+    """The results of several searches in one list, taken in turn so that every search contributes."""
+    lists = [hits for hits in lists if hits]
+    merged: dict[str, Hit] = {}
+    for rank in range(max(map(len, lists), default=0)):
+        for hits in lists:
+            if rank < len(hits):
+                merged.setdefault(hits[rank].url.split("#")[0], hits[rank])
+    return list(merged.values())
 
 
 def _joined(lists: list) -> list[Source]:

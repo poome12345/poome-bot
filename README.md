@@ -55,20 +55,35 @@ Set these under **Settings > Secrets and variables > Actions > Variables**. All 
 | `BINARY_SHRINK` | 1 | below 1 pulls yes/no forecasts toward 50% |
 | `RUN_BUDGET_MINUTES` | 35 | a run starts no new question after this |
 
-## What is not proven yet
+## What is proven, and what is not
 
-- **It has never run for real.** It was built without any connection to Metaculus, Google, the news sources or Claude.
-  Everything was tested against stand-ins. The workflows have not run on GitHub.
-- **The meter's format comes from a local stand-in.** If the real one looks different, the bot can't read it. Then only
-  the call counts protect the plan, and the run summary says so.
-- **What a call costs on the plan is unknown** until the plan test in SETUP.md is done.
-- **Nothing shows that it forecasts well.** The bot it started from did not beat a constant 50% in its author's test.
+- **It runs.** Since December 31, 2026 it has run on GitHub in the practice area: every open question got a forecast and a
+  comment, and the chain restarts itself.
+- **The plan guard works on a real Claude plan.** Ten calls moved the weekly meter by less than one point.
+- **Nothing shows yet that it forecasts well.** The bot it started from did not beat a constant 50% in its author's test.
+  The Replay workflow is how this bot is measured.
+
+## Measuring it: replays
+
+**Actions > Replay > Run workflow** lets the bot forecast closed questions of past rounds as if they were new. It sees only
+pages dated before the day each question opened, posts nothing, and asks Claude only if you tick that box, always within
+the plan guard. A replay knows less than the live bot: not the page a question names, no market prices, no data series.
+The Forecast job waits while a replay runs, so don't start one on a day with many open questions.
 
 ## Privacy
 
 The logs of a public repository are public, also while a question is open. The bot logs question numbers, links, model
-names and whether Claude was used. It never logs a forecast, reasoning, research, a key or the meter. The plan test is the
-exception: it prints the meter, and only you can start it. The `state` branch holds times and question numbers.
+names, whether Claude was used, and how many searches and pages worked. It never logs a forecast, reasoning, research, a
+key or the meter. The plan test is the exception: it prints the meter, and only you can start it. The `state` branch holds
+times and question numbers.
+
+What the bot read and thought, and the scores of a replay, are kept as encrypted files on the run's page for 90 days.
+Only the key that belongs to `forecast_bot/notes.crt` opens them. Put your own certificate there if you copy this bot:
+
+```sh
+openssl req -x509 -newkey rsa:3072 -nodes -keyout notes.key -out forecast_bot/notes.crt -days 3650 -subj "/CN=my notes"
+python -m forecast_bot notes scores.sealed --key notes.key     # the scores and the five biggest misses
+```
 
 ## For developers
 
@@ -80,7 +95,7 @@ python -m pytest -q                        # offline; uses the real Claude Code 
 ruff check .
 python dev/simulate.py --seeds 40          # whole rounds with a pretend world, and one table
 python -m forecast_bot run --dry-run --sample 3 --out x.private.json     # closed questions, posts nothing
-python -m forecast_bot backtest --closed-after 2026-11-01 --limit 30     # free models only, dated news only
+python -m forecast_bot replay --rounds minibench-2026-11-30 --list       # how many closed questions there are
 ```
 
 Start reading at `forecast_bot/pipeline.py`, then `loop.py`, `plan_guard.py` and `claude_plan.py`. The pinned packages

@@ -99,7 +99,10 @@ class Platform:
         return [question for post in posts for question in parse_post(post, WEB, tournament)]
 
     def resolved_questions(self, tournament: str) -> list[Question]:
-        return [q for q in self.questions(tournament, "resolved") if q.resolution is not None]
+        """Questions with an answer, and with what the other bots said."""
+        posts = self.posts({"tournaments": tournament, "statuses": "resolved", "with_cp": "true"})
+        found = [question for post in posts for question in parse_post(post, WEB, tournament, crowd=True)]
+        return [question for question in found if question.resolution is not None]
 
     def post_forecast(self, question: Question, payload: dict) -> None:
         body = [{"question": question.question_id, "source": "api", **payload}]

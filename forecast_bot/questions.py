@@ -43,6 +43,9 @@ class Question:
     # Backtests only: the moment replayed (default: the open time) and the market price just before it.
     as_of: datetime | None = None
     market_prob: float | None = None
+    # Replays only: what the other bots said together, in the form Metaculus stores it. It is read for resolved
+    # questions alone, so that a live forecast can't follow the crowd.
+    crowd: tuple[float, ...] | None = None
 
     @property
     def text(self) -> str:
@@ -88,12 +91,12 @@ def parse_time(value: str | None) -> datetime | None:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
-def parse_post(post: dict, site_url: str, tournament: str = "") -> list[Question]:
+def parse_post(post: dict, site_url: str, tournament: str = "", crowd: bool = False) -> list[Question]:
     """The forecastable questions in one post: one for a plain post, one per subquestion for a group."""
     url = f"{site_url}/questions/{post['id']}/"
     if post.get("question"):
         title = post.get("title") or post["question"].get("title", "")
-        return _parsed([(post["question"], title)], post, url, tournament, {})
+        return _parsed([(post["question"], title)], post, url, tournament, {}, crowd)
     group = post.get("group_of_questions")
     if group:
         shared = {key: group.get(key) or "" for key in ("description", "resolution_criteria", "fine_print")}
@@ -101,11 +104,24 @@ def parse_post(post: dict, site_url: str, tournament: str = "") -> list[Question
             (sub, f"{post.get('title', '')} ({sub.get('label') or sub.get('title', '')})")
             for sub in group.get("questions", [])
         ]
-        return _parsed(members, post, url, tournament, shared)
+        return _parsed(members, post, url, tournament, shared, crowd)
     return []
 
 
-def _parsed(members, post, url, tournament, shared) -> list[Question]:
+def _crowd(raw: dict) -> tuple[float, ...] | None:
+    """The last joint forecast, if Metaculus shows one."""
+    methods = raw.get("aggregations") or {}
+    for name in (raw.get("default_aggregation_method"), "recency_weighted", "unweighted", "single_aggregation"):
+        method = methods.get(name) or {}
+        history = method.get("history") or []
+        latest = method.get("latest") or (history[-1] if history else None) or {}
+        values = latest.get("forecast_values")
+        if isinstance(values, list) and values and all(isinstance(v, int | float) for v in values):
+            return tuple(float(v) for v in values)
+    return None
+
+
+def _parsed(members, post, url, tournament, shared, crowd) -> list[Question]:
     questions = []
     for raw, title in members:
         if raw.get("type") not in SUPPORTED:
@@ -137,6 +153,7 @@ def _parsed(members, post, url, tournament, shared) -> list[Question]:
                 resolution=None if raw.get("resolution") is None else str(raw["resolution"]),
                 already_forecast=bool((raw.get("my_forecasts") or {}).get("latest")),
                 tournament=tournament,
+                crowd=_crowd(raw) if crowd and raw.get("resolution") is not None else None,
             )
         )
     return questions

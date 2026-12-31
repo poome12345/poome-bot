@@ -1,0 +1,129 @@
+"""Private notes in a public place.
+
+To learn from a miss, somebody has to see what the bot read and thought. The logs and files of a public repository are
+open to everyone, so these notes are encrypted for one certificate, notes.crt. Only the owner's key opens them, and that
+key is not in this repository. Notes about a question that is still open stay hidden even then: reading them and
+changing the bot would break the rule that no human helps it.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+from forecast_bot import numeric
+from forecast_bot.logs import SafeError, scrub
+from forecast_bot.pipeline import Forecast
+from forecast_bot.questions import BINARY, MULTIPLE_CHOICE, Question, parse_time
+
+CERTIFICATE = Path(__file__).with_name("notes.crt")
+SOURCES = 60
+SOURCE_CHARS = 1500
+SAID_CHARS = 4000
+RULES_CHARS = 2500
+
+
+class SealError(SafeError):
+    """The notes could not be encrypted or opened."""
+
+
+def compact(question: Question, value) -> float | dict | None:
+    """A forecast in a form that a person can read."""
+    if value is None:
+        return None
+    if question.type == BINARY:
+        return round(float(value), 4)
+    if question.type == MULTIPLE_CHOICE:
+        return {option: round(float(share), 4) for option, share in value.items()}
+    levels = (0.05, 0.25, 0.5, 0.75, 0.95)
+    return {f"{level:.0%}": question.format_value(numeric.quantile(value, level, question)) for level in levels}
+
+
+def note(question: Question, forecast: Forecast, secrets: tuple[str, ...] = ()) -> dict:
+    """Everything worth knowing about one forecast."""
+    study = forecast.study
+    sources = study.sources if study else []
+    return {
+        "question": question.question_id,
+        "url": question.url,
+        "title": question.title,
+        "type": question.type,
+        "round": question.tournament,
+        "opened": question.open_time.isoformat() if question.open_time else None,
+        "closed": question.close_time.isoformat() if question.close_time else None,
+        "rules": f"{question.resolution_criteria}\n{question.fine_print}".strip()[:RULES_CHARS],
+        "outcomes": question.outcomes_text(),
+        "outside_view": forecast.outside_view,
+        "facts": [fact.line() for fact in study.facts] if study else [],
+        "missing": list(study.missing) if study else [],
+        "sources": [
+            {"kind": s.kind, "title": s.title, "url": s.url, "date": s.date, "text": s.text[:SOURCE_CHARS]}
+            for s in sources[:SOURCES]
+        ],
+        "members": [
+            {"model": m.model, "value": compact(question, m.value), "said": scrub(m.text, secrets)[:SAID_CHARS]}
+            for m in forecast.members
+        ],
+        "claude": forecast.claude,
+        "answer": compact(question, forecast.value),
+    }
+
+
+def seal(notes: list[dict], path: Path, certificate: Path = CERTIFICATE) -> None:
+    """Write the notes so that only the holder of the key can read them. They never touch the disk in the clear."""
+    data = gzip.compress("".join(json.dumps(row) + "\n" for row in notes).encode())
+    _openssl(
+        ["-encrypt", "-aes256", "-outform", "DER", "-out", str(path), "-recip", str(certificate),
+         "-keyopt", "rsa_padding_mode:oaep"], data,
+    )  # fmt: skip
+
+
+def unseal(path: Path, key: Path, certificate: Path = CERTIFICATE) -> list[dict]:
+    data = _openssl(
+        ["-decrypt", "-inform", "DER", "-in", str(path), "-recip", str(certificate), "-inkey", str(key)], b""
+    )
+    return [json.loads(line) for line in gzip.decompress(data).decode().splitlines() if line.strip()]
+
+
+def _openssl(options: list[str], data: bytes) -> bytes:
+    try:
+        done = subprocess.run(["openssl", "cms", "-binary", *options], input=data, capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        raise SealError("OpenSSL did not run, so there are no notes") from None
+    if done.returncode:
+        raise SealError("the notes could not be sealed or opened")
+    return done.stdout
+
+
+def closed_only(notes: list[dict], now: datetime) -> list[dict]:
+    """The notes that a person may read: those about questions that no longer take forecasts."""
+    ends = ((row, parse_time(row.get("closed"))) for row in notes)
+    return [row for row, end in ends if end is not None and end <= now]
+
+
+def show(row: dict) -> str:
+    """One question as plain text."""
+    lines = [row["title"], row["url"], f"Opened {str(row['opened'])[:16]}, round {row['round'] or '?'}"]
+    if row.get("outcomes"):
+        lines.append(row["outcomes"])
+    if row.get("result") is not None:
+        lines.append(f"WHAT HAPPENED: {row['result']}")
+    lines.append(f"THE BOT SAID: {row['answer']}" + _points(row, "points"))
+    if row.get("crowd") is not None:
+        lines.append(f"The other bots together: {row['crowd']}" + _points(row, "crowd_points"))
+    lines += [f"  {m['model']}: {m['value']}" + _points(m, "points") for m in row["members"]]
+    lines += [f"Claude: {row['claude']}" if row.get("claude") else "", "", "RULES", row["rules"], ""]
+    lines += ["OUTSIDE VIEW", row["outside_view"] or "(none)", "", "FACTS", *(row["facts"] or ["(none)"]), ""]
+    if row["missing"]:
+        lines += ["LOOKED FOR IN A SECOND SEARCH", *[f"- {item}" for item in row["missing"]], ""]
+    lines += ["SOURCES", *[f"- [{s['kind']}] {s['date'] or 'undated'} {s['title']} {s['url']}" for s in row["sources"]]]
+    for m in row["members"]:
+        lines += ["", f"--- {m['model']} ---", m["said"]]
+    return "\n".join(lines)
+
+
+def _points(row: dict, name: str) -> str:
+    return f"  [{row[name]:+.0f} points]" if row.get(name) is not None else ""

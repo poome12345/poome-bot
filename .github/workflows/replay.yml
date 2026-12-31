@@ -1,0 +1,135 @@
+# Forecasts closed questions of past rounds as if they were new, to see how good the bot is and whether a change helped.
+# By hand only. It posts nothing. The log says what happened; the scores are encrypted (forecast_bot/notes.py).
+name: Replay
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Past rounds, separated by commas
+        default: minibench-2026-11-16,minibench-2026-11-30
+      count:
+        description: How many questions
+        default: "20"
+      skip:
+        description: How many of the fixed order to leave out first
+        default: "0"
+      claude:
+        description: Ask Claude too, within the plan guard
+        type: boolean
+        default: false
+      list_only:
+        description: Only count the questions
+        type: boolean
+        default: false
+
+concurrency:
+  group: replay
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  replay:
+    name: Forecast closed questions again
+    runs-on: ubuntu-24.04
+    environment:
+      name: bot
+      deployment: false
+    # Shared with the Forecast job, which waits meanwhile. So a replay is short, and it is no idea for a busy day.
+    concurrency:
+      group: claude-plan
+      cancel-in-progress: false
+    timeout-minutes: 100
+    permissions:
+      contents: write # for the state branch only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install what a replay needs
+        timeout-minutes: 10
+        run: |
+          python -m pip install -q --disable-pip-version-check --require-hashes -r requirements.txt
+          npm ci --prefix claude-code --no-audit --no-fund --silent
+          echo "$PWD/claude-code/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Restore the bot's memory
+        id: restore
+        if: inputs.claude
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/state.sh restore
+      - name: Mark the bot's memory as in use
+        id: begin
+        if: inputs.claude
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_DAILY_CALLS: ${{ vars.CLAUDE_DAILY_CALLS }}
+        run: bash scripts/state.sh begin
+      - name: Fetch what earlier replays read and answered
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .replay
+          key: replay-${{ github.run_id }}
+          restore-keys: replay-
+      - name: Replay
+        timeout-minutes: 60
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+          COUNT: ${{ inputs.count }}
+          SKIP: ${{ inputs.skip }}
+          ASK_CLAUDE: ${{ inputs.claude }}
+          LIST_ONLY: ${{ inputs.list_only }}
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KEENABLE_API_KEY: ${{ secrets.KEENABLE_API_KEY }}
+          ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
+          ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_STATE_READY: ${{ steps.begin.outputs.ready }}
+          CLAUDE_LEVEL: ${{ vars.CLAUDE_LEVEL }}
+          CLAUDE_WEEK_STOP: ${{ vars.CLAUDE_WEEK_STOP }}
+          CLAUDE_SESSION_STOP: ${{ vars.CLAUDE_SESSION_STOP }}
+          CLAUDE_DAILY_CALLS: ${{ vars.CLAUDE_DAILY_CALLS }}
+          CLAUDE_WEEKLY_CALLS: ${{ vars.CLAUDE_WEEKLY_CALLS }}
+          CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
+          CLAUDE_EFFORT: ${{ vars.CLAUDE_EFFORT }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GEMINI_FALLBACK_MODELS: ${{ vars.GEMINI_FALLBACK_MODELS }}
+          GEMINI_RPM: ${{ vars.GEMINI_RPM }}
+          BINARY_SHRINK: ${{ vars.BINARY_SHRINK }}
+        run: |
+          options=(--rounds "$ROUNDS" --count "$COUNT" --skip "$SKIP" --cache .replay --notes scores.sealed)
+          if [ "$ASK_CLAUDE" = "true" ]; then options+=(--with-claude); fi
+          if [ "$LIST_ONLY" = "true" ]; then options+=(--list); fi
+          python -m forecast_bot replay "${options[@]}"
+      - name: Keep the encrypted scores
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scores
+          path: scores.sealed
+          if-no-files-found: ignore
+          retention-days: 90
+      - name: Keep what this replay read and answered
+        if: always()
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .replay
+          key: replay-${{ github.run_id }}
+      - name: Save the bot's memory
+        if: always() && steps.begin.outcome == 'success'
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/state.sh save

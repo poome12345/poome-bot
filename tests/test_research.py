@@ -80,7 +80,7 @@ def web(method, url, kw):
 
 def researcher(answer=web, engines=(), **kw):
     session = Session(answer)
-    fetcher = PageFetcher(session, resolve=lambda host: ["93.184.216.34"], impersonate=lambda url, timeout: None)
+    fetcher = PageFetcher(session, resolve=lambda host: ["10.0.0.1" if "inside" in host else "93.184.216.34"])
     return Researcher(session, engines, fetcher=fetcher, **kw)
 
 
@@ -101,18 +101,66 @@ def test_the_first_search_asks_every_free_source():
     assert engine.queries == ["Test question", "Test question latest news December 2026"]
 
 
-def test_a_backtest_reads_only_dated_news_from_before_the_moment_replayed():
-    engine, news = Engine("one", [Hit("Hit", "https://a.example.com/1", "", "")]), FakeAskNews()
-    r = researcher(engines=[engine], asknews=news, fred_api_key="k")
+class Archive(Engine):
+    def archive(self, query, until, limit=8):
+        self.queries.append((query, until))
+        return list(self.hits)
+
+
+def test_a_replay_reads_only_what_is_dated_before_the_day_replayed():
+    live = Engine("live only", [Hit("Hit", "https://a.example.com/1", "", "")])
+    old = Archive("old", [Hit(f"O{i}", f"https://o.example.com/{i}", "words " * 400, "2026-12-20") for i in range(8)])
+    news = FakeAskNews()
+    r = researcher(engines=[live, old], asknews=news, fred_api_key="k", reader=Reader({}))
     past = datetime(2026, 12, 22, 15, tzinfo=UTC)
     q = question("numeric", resolution_criteria="See https://example.org/rain.")
     first = r.first(q, past, past)
     later = r.follow(["rain"], ["https://example.org/now"], past, past)
-    assert kinds(first) == {NEWS, HEADLINE} and kinds(later) == {HEADLINE}
-    assert [s.title for s in later] == ["Second story - Wired"]  # neither the same day nor an undated one
-    assert news.calls == [("archive", "Test question", past)] and engine.queries == []
+    assert kinds(first) == kinds(later) | {NEWS} == {NEWS, HEADLINE, PAGE, RESULT}
+    assert [s.title for s in later if s.kind == HEADLINE] == ["Second story - Wired"]  # not the same day, not undated
+    assert [s.title for s in first if s.kind == PAGE] == ["O0", "O1", "O2"]
+    assert all(len(s.text) == 300 for s in first if s.kind == RESULT)
+    assert news.calls == [("archive", "Test question", past)] and live.queries == []
+    assert old.queries[-1] == ("rain", past) and r.reader.asked == []
     assert all("news.google.com" in call[1] for call in r.session.calls)
     assert all("before:2026-12-22" in call[2]["params"]["q"] for call in r.session.calls)
+
+
+class Reader:
+    """Keenable's page reader, with the pages it knows."""
+
+    name = "reader"
+
+    def __init__(self, pages):
+        self.pages, self.asked = pages, []
+
+    def texts(self, urls):
+        self.asked.append(list(urls))
+        if isinstance(self.pages, Exception):
+            raise self.pages
+        return {url: self.pages[url] for url in urls if url in self.pages}
+
+
+def test_a_refused_page_is_read_through_keenable_and_every_page_is_counted():
+    def refuse(method, url, kw):
+        return Response(403, text="no") if "refuses" in url else web(method, url, kw)
+
+    urls = ["https://ok.example.org/", "https://refuses.example.org/1", "https://refuses.example.org/2"]
+    r = researcher(refuse, reader=Reader({urls[1]: "The text"}))
+    sources = r.follow([], [*urls, "https://inside.example.org/secret"], None, NOW)
+    assert {s.url: s.text for s in sources} == {urls[0]: f"Page {urls[0]}", urls[1]: "The text"}
+    assert r.reader.asked == [urls[1:]]  # one request, and never an address inside a private network
+    assert r.report()[1] == "Web pages: 1 read directly, 1 read through Keenable, 2 not readable."
+    broken = researcher(refuse, reader=Reader(RuntimeError("down")))
+    assert [s.url for s in broken.follow([], urls, None, NOW)] == urls[:1]
+
+
+def test_the_report_says_which_sources_found_something():
+    r = researcher(engines=[Engine("dead", SearchUnavailable("no docker")), Engine("empty")])
+    r.first(question(), None, NOW)
+    (line,) = r.report()
+    assert "Google News 1 of 1" in line and "dead 0 of 2" in line and "empty 0 of 2" in line
+    assert researcher().report() == []
 
 
 def test_one_failing_source_costs_nothing_else():

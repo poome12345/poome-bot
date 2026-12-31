@@ -2,6 +2,7 @@ import http.server
 import subprocess
 import threading
 import time
+from datetime import UTC, datetime
 
 import pytest
 import requests
@@ -10,6 +11,8 @@ from forecast_bot import websearch
 from forecast_bot.websearch import (
     BlockedAddress,
     Keenable,
+    KeenableReader,
+    KeenableRefused,
     PageFetcher,
     SearchUnavailable,
     Searxng,
@@ -20,7 +23,6 @@ from forecast_bot.websearch import (
 from .fakes import Response, Session
 
 PUBLIC = lambda host: ["93.184.216.34"]  # noqa: E731
-NO_BROWSER = lambda url, timeout: None  # noqa: E731
 
 ANSWER = {
     "results": [
@@ -88,19 +90,12 @@ def test_a_public_redirect_is_followed_and_a_loop_stops():
     assert PageFetcher(ok, resolve=PUBLIC).text("https://example.org/start") == "done"
 
 
-def test_a_bot_check_is_retried_with_a_browser_fingerprint():
-    seen = []
-
-    def browser(url, timeout):
-        seen.append(url)
-        return Response(text="<p>real page</p>")
-
-    fetcher = PageFetcher(Session(lambda m, u, kw: Response(403, text="blocked")), resolve=PUBLIC, impersonate=browser)
-    assert fetcher.text("https://wire.example.com/pr") == "real page"
-    assert seen == ["https://wire.example.com/pr"]
-    plain = PageFetcher(Session(lambda m, u, kw: Response(403, text="blocked")), resolve=PUBLIC, impersonate=NO_BROWSER)
+def test_a_refusal_is_taken_as_a_no():
+    session = Session(lambda m, u, kw: Response(403, text="blocked"))
     with pytest.raises(RuntimeError):
-        plain.text("https://wire.example.com/pr")
+        PageFetcher(session, resolve=PUBLIC).text("https://wire.example.com/pr")
+    (_, _, options) = session.calls[0]
+    assert len(session.calls) == 1 and "forecast-bot" in options["headers"]["User-Agent"]
 
 
 def test_page_furniture_and_entities_are_dropped():
@@ -150,14 +145,10 @@ def local_page():
     server.shutdown()
 
 
-def test_both_ways_of_fetching_read_a_real_page_piece_by_piece(local_page):
-    pytest.importorskip("curl_cffi")
-    for response in (
-        requests.Session().get(local_page, stream=True, timeout=5),
-        websearch._impersonated_get(local_page, 5),
-    ):
-        text = websearch._body(response, response.headers["Content-Type"], time.monotonic() + 5)
-        assert text.count("Caf\u00e9 prices rose") == 5000
+def test_a_real_page_is_read_piece_by_piece(local_page):
+    response = requests.Session().get(local_page, stream=True, timeout=5)
+    text = websearch._body(response, response.headers["Content-Type"], time.monotonic() + 5)
+    assert text.count("Caf\u00e9 prices rose") == 5000
 
 
 def test_an_endless_slow_page_ends_at_the_time_limit(monkeypatch):
@@ -262,3 +253,66 @@ def test_a_given_url_is_used_without_docker():
     docker = Docker()
     assert service(docker, url="http://127.0.0.1:8888/").base_url() == "http://127.0.0.1:8888"
     assert docker.calls == []
+
+
+def test_pages_come_back_from_keenable_under_the_address_that_was_asked_for():
+    results = [
+        {"status": "ok", "url": "https://a.org/final", "content": "# Rain\n\nIt  rained &amp; poured."},
+        {"status": "failed", "url": "https://b.org/", "error": {"code": "target_blocked"}},
+        {"status": "ok", "url": "https://c.org/", "content": "Old words", "stale": True},
+        {"status": "ok", "url": "https://d.org/", "content": "  "},
+    ]
+    session = Session(lambda m, u, kw: Response(body={"status": "partial", "results": results}))
+    urls = ["https://a.org/", "https://b.org/", "https://c.org/", "https://d.org/"]
+    found = KeenableReader(session, "the-key").texts([*urls, urls[0]])
+    assert found == {urls[0]: "# Rain It rained & poured.", urls[2]: "(an older copy of this page) Old words"}
+    (_, url, options) = session.calls[0]
+    assert url == "https://api.keenable.ai/v1/fetch" and options["headers"]["X-API-Key"] == "the-key"
+    assert options["allow_redirects"] is False and options["json"]["urls"] == urls
+    assert options["json"]["retrieval"] == {"max_age_hours": 24}
+
+
+def test_the_page_reader_without_a_key_and_with_an_odd_answer():
+    session = Session(lambda m, u, kw: Response(body={"results": [{"status": "ok", "content": "x"}]}))
+    reader = KeenableReader(session)
+    assert reader.texts([]) == {} and session.calls == []
+    assert reader.texts(["https://a.org/", "https://b.org/"]) == {}  # one answer for two pages belongs to neither
+    assert session.calls[0][1].endswith("/fetch/public") and "X-API-Key" not in session.calls[0][2]["headers"]
+    assert reader.texts([f"https://a.org/{i}" for i in range(30)]) == {}
+    assert len(session.calls[1][2]["json"]["urls"]) == websearch.COPY_PAGES
+    with pytest.raises(KeenableRefused, match="HTTP 402"):
+        KeenableReader(Session(lambda m, u, kw: Response(402, body={"code": "x"})), "k").texts(["https://a.org/"])
+
+
+PAST = datetime(2026, 11, 20, 15, tzinfo=UTC)
+DATED = {
+    "results": [
+        {"title": "Before", "url": "https://a.org/", "snippet": "x" * 5000, "published_at": "2026-11-19T08:00:00Z"},
+        {"title": "Same day", "url": "https://b.org/", "snippet": "x", "published_at": "2026-11-20T09:00:00Z"},
+        {"title": "After", "url": "https://c.org/", "snippet": "x", "published_at": "2026-11-25T09:00:00Z"},
+        {"title": "Undated", "url": "https://d.org/", "snippet": "x"},
+    ]
+}
+
+
+def test_an_archive_search_keeps_only_what_was_published_on_an_earlier_day():
+    session = Session(lambda m, u, kw: Response(body=DATED))
+    (hit,) = Keenable(session, "k").archive("rain", PAST)
+    assert (hit.title, hit.published, len(hit.snippet)) == ("Before", "2026-11-19", websearch.ARCHIVE_CHARS)
+    body = session.calls[0][2]["json"]
+    assert body["query_time"] == body["published_before"] == "2026-11-20T15:00:00Z"
+    assert body["disable_cards"] is True and "acquired_before" not in body
+
+
+def test_an_archive_search_falls_back_to_date_filters_once():
+    def answer(method, url, kw):
+        return Response(400, body={}) if "query_time" in kw["json"] else Response(body=DATED)
+
+    engine = Keenable(Session(answer), "k")
+    assert len(engine.archive("rain", PAST)) == len(engine.archive("snow", PAST)) == 1
+    sent = [sorted({"query_time", "acquired_before"} & set(call[2]["json"])) for call in engine.session.calls]
+    assert sent == [["query_time"], ["acquired_before"], ["acquired_before"]]
+    down = Keenable(Session(lambda m, u, kw: Response(429, body={})), "k")
+    with pytest.raises(KeenableRefused, match="HTTP 429"):
+        down.archive("rain", PAST)
+    assert len(down.session.calls) == 1 and down.past_index

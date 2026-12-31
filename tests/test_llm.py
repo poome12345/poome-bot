@@ -154,3 +154,18 @@ def test_a_client_error_is_not_retried():
     with pytest.raises(LlmError) as error:
         model.complete("q", 0.3)
     assert error.value.status == 400 and sleeps == [] and len(session.calls) == 1
+
+
+def test_the_report_says_what_a_run_took_from_each_quota():
+    spent = Response(429, text='{"quotaId": "GenerateRequestsPerDayPerProjectPerModel"}')
+    fast = Response(429, text='{"error": {"details": [{"retryDelay": "1s"}]}}')
+    first, _, _ = gemini([Response(body=OK), fast, Response(body=OK), spent])
+    second, _, _ = gemini([Response(body=OK)] * 2)
+    second.name = "lite"
+    models = GeminiPool([first, second])
+    assert models.report() == []
+    for _ in range(4):
+        models.complete("q")
+    (line,) = models.report()
+    assert "flash answered 2 of 4 requests, 1 came too fast, no daily quota left" in line
+    assert "lite answered 2 of 2 requests" in line and "key" not in line

@@ -170,6 +170,9 @@ class CachingResearch:
                     row = json.loads(line)
                     self._rows[row["key"]] = [Source(**source) for source in row["sources"]]
 
+    def report(self) -> list[str]:
+        return self.inner.report()
+
     def first(self, question: Question, as_of: datetime | None, today: datetime) -> list[Source]:
         return self._keep(f"{question.question_id}|{as_of}", lambda: self.inner.first(question, as_of, today))
 

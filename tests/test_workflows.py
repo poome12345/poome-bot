@@ -28,8 +28,9 @@ def triggers(flow):
     return flow[True]  # YAML reads the word `on` as true
 
 
-def test_there_are_exactly_the_four_agreed_workflows():
-    assert set(FLOWS) == {"forecast", "watchdog", "plan-test", "ci"}
+def test_there_are_exactly_the_five_agreed_workflows():
+    assert set(FLOWS) == {"forecast", "watchdog", "plan-test", "replay", "ci"}
+    assert set(triggers(FLOWS["replay"])) == {"workflow_dispatch"}
     assert set(triggers(FLOWS["forecast"])) == {"workflow_dispatch"}
     assert set(triggers(FLOWS["plan-test"])) == {"workflow_dispatch"}
     assert set(triggers(FLOWS["watchdog"])) == {"schedule", "workflow_dispatch"}
@@ -44,6 +45,7 @@ def test_rights_start_at_nothing_and_each_job_gets_the_least():
         "forecast": {"forecast": {"contents": "write"}, "next": {"actions": "write"}},
         "watchdog": {"check": {"actions": "write"}},
         "plan-test": {"test": {"contents": "write"}},
+        "replay": {"replay": {"contents": "write"}},
         "ci": {"test": {"contents": "read"}},
     }
 
@@ -52,7 +54,7 @@ def test_actions_are_pinned_to_commits_and_packages_to_checksums():
     for name, flow in FLOWS.items():
         for _, step in steps(flow):
             if "uses" in step:
-                assert re.fullmatch(r"actions/[a-z-]+@[0-9a-f]{40}", step["uses"]), (name, step["uses"])
+                assert re.fullmatch(r"actions/[a-z-]+(/[a-z]+)?@[0-9a-f]{40}", step["uses"]), (name, step["uses"])
             for line in step.get("run", "").splitlines():
                 assert "pip install" not in line or "--require-hashes" in line, line
                 assert "npm" not in line or "npm ci" in line, line
@@ -72,9 +74,11 @@ def test_secrets_go_only_where_they_are_needed():
                 for secret in re.findall(r"secrets\.(\w+)", str(value)):
                     where.setdefault(secret, set()).add((name, step["name"]))
                     assert job["environment"]["name"] == "bot"
-    assert where.pop("CLAUDE_CODE_OAUTH_TOKEN") == {("forecast", "Forecast"), ("plan-test", "Plan test")}
-    assert where.pop("METACULUS_TOKEN") == {("forecast", "Forecast"), ("forecast", "Count the questions that are due")}
-    assert all(places == {("forecast", "Forecast")} for places in where.values()) and len(where) == 5
+    live, replay = ("forecast", "Forecast"), ("replay", "Replay")
+    assert where.pop("CLAUDE_CODE_OAUTH_TOKEN") == {live, replay, ("plan-test", "Plan test")}
+    assert where.pop("METACULUS_TOKEN") == {live, replay, ("forecast", "Count the questions that are due")}
+    assert where.pop("FRED_API_KEY") == {live}
+    assert all(places == {live, replay} for places in where.values()) and len(where) == 4
     for name, text in TEXTS.items():  # and never outside a step's own settings
         assert text.count("secrets.") == sum(str(step.get("env")).count("secrets.") for _, step in steps(FLOWS[name]))
 
@@ -82,16 +86,33 @@ def test_secrets_go_only_where_they_are_needed():
 def test_the_step_that_reads_web_pages_can_not_write_to_the_repository():
     for name, flow in FLOWS.items():
         for _, step in steps(flow):
-            if "forecast_bot run" in step.get("run", "") or "plan-test" in step.get("run", ""):
+            if any(name in step.get("run", "") for name in ("forecast_bot run", "forecast_bot replay", "plan-test")):
                 assert "GH_TOKEN" not in step["env"], name
             if str(step.get("uses", "")).startswith("actions/checkout"):
                 assert step["with"]["persist-credentials"] is False
 
 
-def test_no_script_has_an_expression_inside_and_nothing_private_is_uploaded():
+def test_no_script_has_an_expression_inside_and_only_encrypted_files_are_uploaded():
+    uploaded = []
     for text, flow in zip(TEXTS.values(), FLOWS.values(), strict=True):
         assert not any("${{" in step.get("run", "") for _, step in steps(flow))
-        assert "upload-artifact" not in text and "--out" not in text and "set -x" not in text
+        assert "--out" not in text and "set -x" not in text
+        uploaded += [step["with"]["path"] for _, step in steps(flow) if "upload-artifact" in step.get("uses", "")]
+    assert sorted(uploaded) == ["notes.sealed", "scores.sealed"]
+    for name, path in (("forecast", "notes.sealed"), ("replay", "scores.sealed")):
+        assert f"--notes {path}" in TEXTS[name]  # the option that writes nothing but encrypted notes
+
+
+def test_a_replay_never_runs_next_to_a_forecast_and_asks_claude_only_when_told_to():
+    job = FLOWS["replay"]["jobs"]["replay"]
+    assert job["concurrency"] == FLOWS["forecast"]["jobs"]["forecast"]["concurrency"]
+    assert sum(step.get("timeout-minutes", 2) for step in job["steps"]) < job["timeout-minutes"] + 5
+    inputs = triggers(FLOWS["replay"])["workflow_dispatch"]["inputs"]
+    assert inputs["claude"]["default"] is False
+    named = {step.get("name"): step for step in job["steps"]}
+    assert named["Mark the bot's memory as in use"]["if"] == "inputs.claude"
+    assert named["Save the bot's memory"]["if"] == "always() && steps.begin.outcome == 'success'"
+    assert named["Replay"]["env"]["CLAUDE_STATE_READY"] == "${{ steps.begin.outputs.ready }}"
 
 
 def test_the_state_is_saved_after_failures_and_claude_needs_a_confirmed_state():

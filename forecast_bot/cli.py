@@ -15,6 +15,8 @@ from forecast_bot.config import Settings
 
 log = logging.getLogger("forecast_bot")
 
+MODELS_KNOW_UNTIL = date(2026, 11, 1)  # a model may know the answer to a question that closed before this
+
 
 def now() -> datetime:
     return datetime.now(UTC)
@@ -46,7 +48,26 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--limit", type=int, help="at most this many questions")
     run.add_argument("--out", type=Path, help="with --dry-run: write the forecasts here (keep this file private)")
     run.add_argument("--sample", type=int, default=0, help="with --dry-run: use this many recently closed questions")
+    run.add_argument("--notes", type=Path, help="write encrypted notes here: what the bot read and thought")
     run.set_defaults(command=_run)
+
+    again = commands.add_parser("replay", help="forecast closed questions of past rounds as if they were new")
+    again.add_argument("--rounds", required=True, help="past tournaments, separated by commas")
+    again.add_argument("--closed-after", type=date.fromisoformat, default=MODELS_KNOW_UNTIL)
+    again.add_argument("--count", type=int, default=20)
+    again.add_argument("--skip", type=int, default=0, help="leave out this many of the fixed order first")
+    again.add_argument("--minutes", type=float, default=40, help="start no new question after this long")
+    again.add_argument("--with-claude", action="store_true", help="ask Claude too, within the plan guard")
+    again.add_argument("--cache", type=Path, help="folder that keeps every answer and all research")
+    again.add_argument("--notes", type=Path, help="write the encrypted scores and notes here")
+    again.add_argument("--list", action="store_true", help="only say how many questions there are")
+    again.set_defaults(command=_replay)
+
+    read = commands.add_parser("notes", help="read encrypted notes about closed questions with your key")
+    read.add_argument("file", type=Path)
+    read.add_argument("--key", type=Path, required=True)
+    read.add_argument("--worst", type=int, default=5, help="show this many of the biggest misses")
+    read.set_defaults(command=_notes)
 
     test = commands.add_parser("backtest", help="score the free models on resolved questions; posts nothing")
     test.add_argument("--source", choices=("manifold", "metaculus", "file"), default="manifold")
@@ -122,7 +143,7 @@ def build_forecaster(settings: Settings, claude=None, cache_dir: Path | None = N
     from forecast_bot.loop import FreeLoop
     from forecast_bot.pipeline import Forecaster
     from forecast_bot.research import AskNews, Researcher
-    from forecast_bot.websearch import Keenable, Searxng, SearxngService
+    from forecast_bot.websearch import Keenable, KeenableReader, Searxng, SearxngService
 
     limiter = RateLimiter(settings.gemini_rpm)
     key, timeout, budget = settings.gemini_api_key, settings.gemini_timeout, settings.gemini_retry_budget
@@ -139,7 +160,8 @@ def build_forecaster(settings: Settings, claude=None, cache_dir: Path | None = N
     engines = [Keenable(session, settings.keenable_api_key)]
     if settings.web_search == "searxng":  # its container only starts with the first search
         engines.append(Searxng(SearxngService(settings.searxng_url), session))
-    research = Researcher(session, engines, asknews, settings.fred_api_key)
+    reader = KeenableReader(session, settings.keenable_api_key)
+    research = Researcher(session, engines, asknews, settings.fred_api_key, reader=reader)
     if cache_dir:  # every answer is kept, so a rerun never repeats a request
         from forecast_bot.backtest import CachingResearch
 
@@ -187,14 +209,84 @@ def _run(args, settings: Settings) -> int:
     log.info("%d questions due", len(questions))
     claude = build_claude(settings)
     forecaster = build_forecaster(settings, claude)
+    kept = []
     outcomes = forecast_all(
-        settings, platform, forecaster, questions[: args.limit], posted, now, args.out, args.dry_run
+        settings, platform, forecaster, questions[: args.limit], posted, now, args.out, args.dry_run, kept.append
     )
-    notes = sorted(claude.guard.notes)
+    notes = [*_report(forecaster), *sorted(claude.guard.notes)]
     for note in notes:
         log.info(note)
     write_summary(outcomes, notes)
+    if args.notes and kept:
+        _seal(kept, args.notes, settings)
     return 1 if failures or any(not outcome.ok for outcome in outcomes) else 0
+
+
+def _report(forecaster) -> list[str]:
+    """What worked in this run: sources, pages and free models. Numbers only."""
+    parts = (forecaster.loop.research, forecaster.loop.pool)
+    return [line for part in parts if hasattr(part, "report") for line in part.report()]
+
+
+def _seal(forecasts: list, path: Path, settings: Settings) -> None:
+    """Keep what the bot read and thought, encrypted. Failing at this never fails the run."""
+    from forecast_bot.notes import note, seal
+
+    try:
+        seal([note(forecast.question, forecast, settings.secrets) for forecast in forecasts], path)
+    except Exception as error:
+        log.warning("no notes were kept: %s", logs.describe(error))
+
+
+def _replay(args, settings: Settings) -> int:
+    from forecast_bot import notes, replay
+    from forecast_bot.platform import Platform
+
+    rounds = [name.strip() for name in args.rounds.split(",") if name.strip()]
+    platform = Platform(settings.metaculus_token)
+    cutoff = datetime.combine(args.closed_after, datetime.min.time(), UTC)
+    questions = []
+    for name in rounds:
+        found = platform.resolved_questions(name)
+        recent = [q for q in found if q.close_time and q.close_time >= cutoff]
+        crowd = sum(1 for q in recent if q.crowd)
+        log.info("%s: %d resolved questions, %d closed late enough, %d with what the other bots said",
+                 logs.scrub(name), len(found), len(recent), crowd)  # fmt: skip
+        questions += recent
+    questions = replay.pick(questions, args.count, args.skip)
+    if args.list or not questions:
+        return 0 if questions else 1
+    if not settings.gemini_api_key or not args.notes:
+        log.error("a replay needs GEMINI_API_KEY and --notes")
+        return 2
+    claude = build_claude(settings) if args.with_claude else None
+    forecaster = build_forecaster(settings, claude, cache_dir=args.cache)
+    if claude:
+        forecaster.claude_in_replays = True
+        if args.cache:
+            forecaster.claude = replay.KeptClaude(claude, args.cache / "claude.jsonl")
+    rows = replay.replay(questions, forecaster, settings, now, args.minutes)
+    for line in [*_report(forecaster), *(sorted(claude.guard.notes) if claude else [])]:
+        log.info(line)
+    if not rows:
+        return 1
+    notes.seal(rows, args.notes)
+    log.info("%d of %d questions replayed; the scores are in the encrypted notes", len(rows), len(questions))
+    return 0
+
+
+def _notes(args, settings: Settings) -> int:
+    from forecast_bot import notes, replay
+
+    rows = notes.unseal(args.file, args.key)
+    closed = notes.closed_only(rows, now())
+    if len(closed) < len(rows):
+        print(f"{len(rows) - len(closed)} questions are still open, so their notes stay hidden.\n")
+    marked = [row for row in closed if row.get("points") is not None]
+    print("\n".join(replay.summary(marked)) if marked else f"{len(closed)} closed questions.")
+    for row in replay.worst(marked, args.worst) if marked else closed[: args.worst]:
+        print("\n" + "=" * 100 + "\n" + notes.show(row))
+    return 0
 
 
 def _backtest(args, settings: Settings) -> int:

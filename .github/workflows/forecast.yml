@@ -106,7 +106,18 @@ jobs:
           WEB_SEARCH: ${{ vars.WEB_SEARCH }}
           BINARY_SHRINK: ${{ vars.BINARY_SHRINK }}
           RUN_BUDGET_MINUTES: ${{ vars.RUN_BUDGET_MINUTES }}
-        run: python -m forecast_bot run
+        run: python -m forecast_bot run --notes notes.sealed
+
+      - name: Keep encrypted notes of what the bot read and thought
+        if: always() && steps.due.outputs.any == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.sealed
+          if-no-files-found: ignore
+          retention-days: 90
 
       - name: Save the bot's memory
         if: always() && steps.due.outputs.any == 'true' && steps.restore.outcome == 'success'

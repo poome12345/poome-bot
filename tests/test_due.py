@@ -94,7 +94,7 @@ def test_a_failed_write_leaves_the_old_file(tmp_path):
 def test_the_due_check_needs_nothing_heavy():
     code = (
         "import sys\n"
-        "for name in ('numpy', 'scipy', 'asknews_sdk', 'curl_cffi'): sys.modules[name] = None\n"
+        "for name in ('numpy', 'scipy', 'asknews_sdk'): sys.modules[name] = None\n"
         "import forecast_bot.due, forecast_bot.platform\n"
         "from forecast_bot.cli import main\n"
         "raise SystemExit(main(['due']))\n"

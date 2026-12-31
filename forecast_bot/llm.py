@@ -11,6 +11,7 @@ import math
 import re
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Protocol
@@ -94,6 +95,23 @@ class Gemini:
         # Set once in a run: later calls fail at once instead of repeating a call that can't work.
         self.unusable = ""
         self._rests_until = -math.inf
+        self._counts: Counter = Counter()
+        self._lock = threading.Lock()
+
+    def _count(self, what: str) -> None:
+        with self._lock:
+            self._counts[what] += 1
+
+    def usage(self) -> str:
+        """What this run took from the model's quota, in words that are safe to publish. Empty if it was not asked."""
+        with self._lock:
+            sent, answered, slowed = (self._counts[what] for what in ("sent", "answered", "slowed"))
+        if not sent:
+            return ""
+        parts = [f"{self.name} answered {answered} of {sent} requests"]
+        parts += [f"{slowed} came too fast"] if slowed else []
+        parts += [self.unusable] if self.unusable else []
+        return ", ".join(parts)
 
     @property
     def resting(self) -> bool:
@@ -123,6 +141,7 @@ class Gemini:
             if self.limiter:
                 self.limiter.wait()
             status, hint = None, None
+            self._count("sent")
             try:
                 response = self.session.post(
                     self.url.format(model=self.name),
@@ -137,12 +156,16 @@ class Gemini:
                 failure = f"HTTP {status}"
                 if status < 400:
                     try:
-                        return response.json()
+                        answer = response.json()
                     except ValueError:
                         raise LlmError(f"{self.name}: an answer that is not JSON") from None
+                    self._count("answered")
+                    return answer
                 if status == 429 and ("PerDay" in response.text or "per day" in response.text.lower()):
                     self.unusable = "no daily quota left"
                     raise QuotaExhausted(f"{self.name}: {self.unusable}", status)
+                if status == 429:
+                    self._count("slowed")
                 if status == 404:
                     self.unusable = "no such model"
                 if status not in RETRY_STATUSES:
@@ -171,6 +194,10 @@ class GeminiPool:
 
     def usable(self) -> bool:
         return any(not model.unusable for model in self.models)
+
+    def report(self) -> list[str]:
+        used = [words for model in self.models if (words := model.usage())]
+        return ["Free models: " + "; ".join(used) + "."] if used else []
 
     def complete(
         self, prompt: str, temperature: float = 0.5, as_json: bool = False, skip: Collection[str] = ()
@@ -212,6 +239,9 @@ class CachingModel:
 
     def usable(self) -> bool:
         return self.inner.usable()
+
+    def report(self) -> list[str]:
+        return self.inner.report()
 
     def complete(
         self, prompt: str, temperature: float = 0.5, as_json: bool = False, skip: Collection[str] = ()

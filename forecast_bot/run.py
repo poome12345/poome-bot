@@ -49,6 +49,7 @@ def forecast_all(
     clock: Callable[[], datetime],
     out: Path | None = None,
     dry_run: bool = False,
+    keep: Callable[[Forecast], object] = lambda forecast: None,
 ) -> list[Outcome]:
     """Forecast the questions, soonest to close first, a few at a time.
 
@@ -66,6 +67,7 @@ def forecast_all(
             return Outcome(question, f"nothing posted: {error}", ok=False)
         except Exception as error:  # one question failing must not stop the others
             return Outcome(question, f"failed: {describe(error)}", ok=False)
+        keep(forecast)
         if out:
             records.append({"url": question.url, "payload": forecast.payload, "comment": forecast.comment})
         if dry_run:

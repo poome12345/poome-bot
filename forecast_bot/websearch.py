@@ -1,4 +1,4 @@
-"""Two free search engines, and a page reader that refuses private addresses.
+"""Two free search engines, a page reader that refuses private addresses, and a second reader for pages that say no.
 
 SearXNG (AGPL-3.0) runs as its own container and is only called over HTTP, so none of its code is part of this package.
 The Keenable client follows integrations/keenable_searcher.py of metac-bot-template (MIT, Copyright (c) 2024 Metaculus).
@@ -17,6 +17,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from html import unescape
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -37,11 +38,16 @@ SNIPPET_CHARS = 300
 MAX_REDIRECTS = 4
 MAX_PAGE_BYTES = 2_000_000
 PAGE_SECONDS = 30.0  # for one page, redirects and all
-BOT_CHECK_STATUSES = (401, 403, 429, 503)
 TEXT_TYPES = ("text/html", "text/plain", "application/xhtml", "application/json", "text/csv")
 USER_AGENT = "Mozilla/5.0 (compatible; forecast-bot research fetcher)"
 SKIP_HOSTS = ("metaculus.com",)
 KEENABLE = "https://api.keenable.ai/v1/search"
+KEENABLE_PAGES = "https://api.keenable.ai/v1/fetch"
+COPY_PAGES = 10  # the most pages in one request; without a key the service takes no more
+COPY_CHARS = 60_000
+COPY_HOURS = 24  # an older stored copy is read again by the service first
+COPY_SECONDS = 35.0
+ARCHIVE_CHARS = 3000  # how much of a page an archive search returns
 _DATE_FIELDS = ("publishedDate", "published_date", "published_at", "published", "date")
 
 
@@ -66,7 +72,7 @@ def _clean(text: object, limit: int) -> str:
     return line[:limit]
 
 
-def parse_hits(payload: object, limit: int) -> list[Hit]:
+def parse_hits(payload: object, limit: int, chars: int = SNIPPET_CHARS) -> list[Hit]:
     """Results from either engine's JSON answer. Anything that is not a result with an http(s) address is dropped."""
     results = payload.get("results") if isinstance(payload, dict) else None
     hits = []
@@ -79,31 +85,99 @@ def parse_hits(payload: object, limit: int) -> list[Hit]:
         text = next((item[key] for key in ("content", "description", "snippet") if item.get(key)), "")
         dates = (str(item.get(key) or "")[:10] for key in _DATE_FIELDS)
         date = next((day for day in dates if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day)), "")
-        hits.append(Hit(_clean(item.get("title"), 160) or url, url, _clean(text, SNIPPET_CHARS), date))
+        hits.append(Hit(_clean(item.get("title"), 160) or url, url, _clean(text, chars), date))
         if len(hits) == limit:
             break
     return hits
 
 
-class Keenable:
-    """Web search over HTTP. It works without a key; a free key raises the limits."""
+class KeenableRefused(SafeError):
+    """Keenable answered with an error. The message holds the status only."""
 
-    name = "Keenable"
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
 
+
+class _KeenableClient:
     def __init__(self, session: requests.Session, api_key: str = "") -> None:
         self.session = session
         self.api_key = api_key
 
-    def search(self, query: str, limit: int = HITS_PER_QUERY) -> list[Hit]:
+    def _ask(self, address: str, body: dict, seconds: float) -> object:
         response = self.session.post(
-            KEENABLE if self.api_key else f"{KEENABLE}/public",
-            json={"query": query, "max_results": limit},
+            address if self.api_key else f"{address}/public",
+            json=body,
             headers={"X-Keenable-Title": "forecast-bot", **({"X-API-Key": self.api_key} if self.api_key else {})},
-            timeout=SEARCH_SECONDS,
+            timeout=seconds,
             allow_redirects=False,  # a redirect must not carry the key to another site
         )
-        response.raise_for_status()
-        return parse_hits(response.json(), limit)
+        if response.status_code >= 300:
+            raise KeenableRefused(response.status_code)
+        return response.json()
+
+
+class Keenable(_KeenableClient):
+    """Web search over HTTP. It works without a key; a free key raises the limits."""
+
+    name = "Keenable"
+    past_index = True  # until the service says that its index can't be searched as it was at a past moment
+
+    def search(self, query: str, limit: int = HITS_PER_QUERY) -> list[Hit]:
+        return parse_hits(self._ask(KEENABLE, {"query": query, "max_results": limit}, SEARCH_SECONDS), limit)
+
+    def archive(self, query: str, until: datetime, limit: int = HITS_PER_QUERY) -> list[Hit]:
+        """What this search would have found at `until`, with a long extract of each page. For replays.
+
+        Only pages published on an earlier day come back. The service's own cards are left out, because they show
+        today's prices and facts.
+        """
+        moment = f"{until.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}"
+        body = {
+            "query": query, "max_results": limit, "published_before": moment,
+            "snippet_max_length": ARCHIVE_CHARS, "disable_cards": True,
+        }  # fmt: skip
+        try:
+            answer = self._ask(KEENABLE, body | {self._bound(): moment}, SEARCH_SECONDS)
+        except KeenableRefused as refusal:
+            if refusal.status not in (400, 402, 403) or not self.past_index:
+                raise
+            self.past_index = False
+            log.warning("Keenable can't search its index as it was (HTTP %d); using its date filters", refusal.status)
+            answer = self._ask(KEENABLE, body | {self._bound(): moment}, SEARCH_SECONDS)
+        hits = parse_hits(answer, limit, ARCHIVE_CHARS)
+        return [hit for hit in hits if hit.published and hit.published < f"{until.astimezone(UTC):%Y-%m-%d}"]
+
+    def _bound(self) -> str:
+        return "query_time" if self.past_index else "acquired_before"
+
+
+class KeenableReader(_KeenableClient):
+    """Page text from Keenable, for pages that a direct request could not read.
+
+    Many sites refuse every request from GitHub's computers. The bot takes that no and never pretends to be a browser.
+    Keenable reads pages for AI agents as a service, and says so when a site refuses it too.
+    """
+
+    name = "Keenable's page reader"
+
+    def texts(self, urls: list[str]) -> dict[str, str]:
+        """The text of every page it could read, under the address that was asked for."""
+        urls = list(dict.fromkeys(urls))[:COPY_PAGES]
+        if not urls:
+            return {}
+        body = {"urls": urls, "content": {"max_chars": COPY_CHARS}, "retrieval": {"max_age_hours": COPY_HOURS}}
+        answer = self._ask(KEENABLE_PAGES, body, COPY_SECONDS)
+        results = answer.get("results") if isinstance(answer, dict) else None
+        if not isinstance(results, list) or len(results) != len(urls):  # they come in the order of the request
+            return {}
+        found = {}
+        for url, item in zip(urls, results, strict=True):
+            text = item.get("content") if isinstance(item, dict) and item.get("status") == "ok" else None
+            if isinstance(text, str) and text.strip():
+                note = "(an older copy of this page) " if item.get("stale") else ""
+                found[url] = note + re.sub(r"\s+", " ", unescape(text)).strip()
+        return found
 
 
 class Searxng:
@@ -218,15 +292,6 @@ def _resolve(host: str) -> list[str]:
     return [info[4][0] for info in socket.getaddrinfo(host, None)]
 
 
-def _impersonated_get(url: str, timeout: float) -> requests.Response | None:
-    """The same request with a browser TLS fingerprint, when curl_cffi is installed."""
-    try:
-        from curl_cffi import requests as browser
-    except ImportError:
-        return None
-    return browser.get(url, impersonate="chrome", timeout=timeout, allow_redirects=False, stream=True)
-
-
 def html_text(html: str) -> str:
     # Page furniture goes first, so the length limit keeps the article and not the menus.
     html = re.sub(r"(?is)<(script|style|noscript|nav|header|footer|aside|form|svg)[^>]*>.*?</\1>", " ", html)
@@ -244,12 +309,10 @@ class PageFetcher:
         self,
         session: requests.Session,
         resolve: Callable[[str], list[str]] = _resolve,
-        impersonate: Callable[[str, float], requests.Response | None] = _impersonated_get,
         timeout: float = 12.0,
     ) -> None:
         self.session = session
         self.resolve = resolve
-        self.impersonate = impersonate
         self.timeout = timeout
 
     def check_public(self, url: str) -> None:
@@ -268,20 +331,6 @@ class PageFetcher:
             if not ipaddress.ip_address(address.split("%")[0]).is_global:
                 raise BlockedAddress(f"{parts.hostname} is not a public address")
 
-    def _request(self, url: str) -> requests.Response:
-        response = self.session.get(
-            url, timeout=self.timeout, headers={"User-Agent": USER_AGENT}, allow_redirects=False, stream=True
-        )
-        if response.status_code in BOT_CHECK_STATUSES:  # a bot check: try again as a browser
-            try:
-                retry = self.impersonate(url, self.timeout)
-            except Exception as error:
-                log.info("a page could not be read as a browser: %s", describe(error))
-                retry = None
-            if retry is not None:
-                return retry
-        return response
-
     def text(self, url: str) -> str:
         """The page as plain text, cut at a size and a time limit so that no page can hold up a run."""
         deadline = time.monotonic() + PAGE_SECONDS
@@ -289,7 +338,9 @@ class PageFetcher:
             if time.monotonic() > deadline:
                 raise TimeoutError("page fetch ran out of time")
             self.check_public(url)
-            response = self._request(url)
+            response = self.session.get(
+                url, timeout=self.timeout, headers={"User-Agent": USER_AGENT}, allow_redirects=False, stream=True
+            )
             location = response.headers.get("Location")
             if response.status_code in (301, 302, 303, 307, 308) and location:
                 url = urljoin(url, location)
