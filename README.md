@@ -1,5 +1,7 @@
 # poome-bot
 
+[![CI](https://github.com/poome12345/poome-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/poome12345/poome-bot/actions/workflows/ci.yml)
+
 A bot for the Metaculus bot tournaments (MiniBench and the FutureEval seasons). It researches with free models and free
 sources, asks Claude for one careful judgment on each question, and posts the plain mean. It runs by itself on GitHub
 Actions. Claude runs on the owner's normal Claude plan, and the bot is built so that it can't use that plan up.
@@ -126,8 +128,8 @@ better or worse only if the difference is more than luck could do, and the run s
 
 ## The harness
 
-`python -m forecast_bot harness` says where the project stands and which of its own rules are broken, and the tests run the
-same checks on every push. `harness/versions.jsonl` lists every way of thinking the bot has had, and only one may be on
+`python -m forecast_bot harness` says where the project stands and which of its own rules are broken. The same checks run on
+every push, and the page of each CI run shows every rule with a tick or a cross. The badge above is green while all hold. `harness/versions.jsonl` lists every way of thinking the bot has had, and only one may be on
 trial at a time. When something goes wrong, a check is added. `CLAUDE.md` is the short rule book for any Claude that works
 here, and `.claude/agents/supervisor.md` is the one that checks its work.
 

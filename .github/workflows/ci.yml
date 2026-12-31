@@ -31,3 +31,6 @@ jobs:
         run: git fetch -q --depth=1 origin notes:refs/remotes/origin/notes
       - run: ruff check .
       - run: python -m pytest -q
+      - name: Show the harness on the page of this run
+        if: always()
+        run: python -m forecast_bot harness --markdown >> "$GITHUB_STEP_SUMMARY"

@@ -84,6 +84,7 @@ def _parser() -> argparse.ArgumentParser:
 
     rules = commands.add_parser("harness", help="where the project stands, and which of its own rules are broken")
     rules.add_argument("--page", type=Path, help="also check the owner's page")
+    rules.add_argument("--markdown", action="store_true", help="for the page of a run on GitHub")
     rules.set_defaults(command=_harness)
 
     test = commands.add_parser("backtest", help="score the free models on resolved questions; posts nothing")
@@ -402,10 +403,9 @@ def _compare(args, settings: Settings) -> int:
 def _harness(args, settings: Settings) -> int:
     from forecast_bot import harness
 
-    broken = harness.problems(page=args.page.read_text(encoding="utf-8") if args.page else None)
-    print("\n".join([*harness.state(), "", *(f"BROKEN: {line}" for line in broken or [])]).rstrip())
-    print("" if broken else "Every rule holds.")
-    return 1 if broken else 0
+    page = args.page.read_text(encoding="utf-8") if args.page else None
+    print(harness.shown(page=page, markdown=args.markdown))
+    return 1 if harness.problems(page=page) else 0
 
 
 def _notes(args, settings: Settings) -> int:

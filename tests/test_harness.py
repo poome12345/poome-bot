@@ -178,11 +178,23 @@ def test_the_state_is_worked_out_and_the_command_fails_when_a_rule_is_broken(pro
         "Exam: 2 questions to study, 0 of them read; 1 closed, used 0 times",
         "Dropped so far: 2",
     ]
-    assert cli.main(["harness"]) == 0 and "Every rule holds." in capsys.readouterr().out
+    assert cli.main(["harness"]) == 0
+    shown = capsys.readouterr().out
+    assert "ok     One change at a time" in shown and "BROKEN" not in shown
     page = tmp_path / "page.txt"
     page.write_text("word " * 200)
     assert cli.main(["harness", "--page", str(page)]) == 1
-    assert "BROKEN: the page has 200 words" in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert "BROKEN The owner's page fits on one screen\n         the page has 200 words" in shown
+
+
+def test_the_harness_can_be_seen_on_a_page(project):
+    root, _ = project
+    page = harness.shown(root, markdown=True)
+    assert page.startswith("## Where the project stands\n\n- Kept: version 1, one thing") and "❌" not in page
+    assert page.count("- ✅ ") == len(harness.rules(root)) == 7
+    (root / "CLAUDE.md").write_text("word " * 999)
+    assert "- ❌ The rule book stays short\n  - CLAUDE.md has 999 words" in harness.shown(root, markdown=True)
 
 
 def test_an_older_brain_is_taken_only_from_this_branch(tmp_path):

@@ -98,17 +98,34 @@ def receipts(root: Path = ROOT) -> dict[int, tuple[str, str, str]] | None:
     return {int(m[5]): (f"{m[1]}-{m[2]}", m[3], m[4]) for m in found}
 
 
+def rules(root: Path = ROOT, page: str | None = None) -> dict[str, list[str]]:
+    """Each rule in plain words, with everything that breaks it right now."""
+    found = versions(root)
+    checked = {
+        "One change at a time, and it has to beat the last version that was kept": _ledger(found, root),
+        "The bot thinks like its newest version on the list": _current(found, root),
+        "A version is never changed after it was written down": _unchanged(root),
+        "Every result is signed by the run itself": _signed(found, receipts(root)),
+        "No question is in the exam twice, and the closed half is not worn out": _exam(root, found),
+        "The rule book stays short": _rule_book(root),
+        "No address of a person gets out": _private(root),
+    }
+    if page is not None:
+        checked["The owner's page fits on one screen"] = _page(page)
+    return checked
+
+
 def problems(root: Path = ROOT, page: str | None = None) -> list[str]:
-    """Every rule that is broken right now, in plain words."""
-    found, signed = versions(root), receipts(root)
-    broken = [*_ledger(found, root), *_signed(found, signed), *_unchanged(root), *_exam(root, found)]
-    broken += [*_rule_book(root), *_private(root)]
-    if found and found[-1]["brain"] != fingerprint(root):
-        broken.append(
-            f"the bot thinks differently than version {found[-1]['version']}. One change, one new line in "
-            f'harness/versions.jsonl, with "brain": "{fingerprint(root)}"'
-        )
-    return broken + (_page(page) if page is not None else [])
+    return [line for broken in rules(root, page).values() for line in broken]
+
+
+def _current(found: list[dict], root: Path) -> list[str]:
+    if not found or found[-1]["brain"] == fingerprint(root):
+        return []
+    return [
+        f"the bot thinks differently than version {found[-1]['version']}. One change, one new line in "
+        f'harness/versions.jsonl, with "brain": "{fingerprint(root)}"'
+    ]
 
 
 def _ledger(found: list[dict], root: Path) -> list[str]:
@@ -254,3 +271,15 @@ def state(root: Path = ROOT) -> list[str]:
     dropped = [str(line["version"]) for line in found if line["status"] == DROPPED]
     lines.append(f"Dropped so far: {', '.join(dropped) or 'none'}")
     return lines
+
+
+def shown(root: Path = ROOT, page: str | None = None, markdown: bool = False) -> str:
+    """The whole harness at a glance: where the project stands, and every rule with a tick or a cross."""
+    good, bad = ("✅", "❌") if markdown else ("ok    ", "BROKEN")
+    lines = ["## Where the project stands", ""] if markdown else []
+    lines += [f"- {line.strip()}" if markdown else line for line in state(root)]
+    lines += ["", "## The rules", ""] if markdown else [""]
+    for rule, broken in rules(root, page).items():
+        lines.append(f"{'- ' if markdown else ''}{bad if broken else good} {rule}")
+        lines += [f"{'  - ' if markdown else '         '}{line}" for line in broken]
+    return "\n".join(lines)
