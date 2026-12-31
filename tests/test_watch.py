@@ -223,7 +223,7 @@ class Internet:
 def internet(monkeypatch, tmp_path):
     internet = Internet()
     monkeypatch.setattr(requests.Session, "request", lambda self, method, url, **kw: internet(self, method, url, **kw))
-    public = (lambda host: ["93.184.216.34"], lambda url, timeout: None, 5.0)
+    public = (lambda host: ["93.184.216.34"], 5.0)
     monkeypatch.setattr(websearch.PageFetcher.__init__, "__defaults__", public)
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kw: pytest.fail("a program was started"))
     monkeypatch.setattr(cli, "build_claude", lambda settings: pytest.fail("Claude was made ready"))
@@ -332,6 +332,22 @@ def test_one_model_that_fails_is_named_and_the_next_one_goes_on(show, internet):
     code, text = show(ASKED, width=120)
     assert code == 0 and text.count("gemini-3.8-flash has no free requests left today.") == 1
     assert "gemini-3.7-flash wrote this before it saw any news" in text and "gemini-3.5-flash  " in text
+
+
+def test_a_page_that_refuses_the_bot_is_shown_as_read_through_keenable(show, internet, monkeypatch):
+    kept = Internet.__call__
+
+    def refuse(self, session, method, url, **kw):
+        if url == RADAR.url:
+            return Response(403, text="no")
+        if url.endswith("/v1/fetch/public"):
+            return Response(body={"results": [{"status": "ok", "content": RADAR.text} for _ in kw["json"]["urls"]]})
+        return kept(self, session, method, url, **kw)
+
+    monkeypatch.setattr(Internet, "__call__", refuse)
+    code, text = show(ASKED)
+    assert code == 0 and "came through Keenable, because the site refused the bot." in " ".join(text.split())
+    assert "did not open" not in text and "[checked]  It rains." in text
 
 
 def test_two_bad_answers_of_one_model_do_not_stop_the_others(show, internet):

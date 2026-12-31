@@ -122,6 +122,10 @@ class Tally:
         with self._lock:
             self._pages[how] += 1
 
+    def pages(self, how: str) -> int:
+        with self._lock:
+            return self._pages[how]
+
     def lines(self) -> list[str]:
         with self._lock:
             sources = ", ".join(f"{name} {self._gave[name]} of {asked}" for name, asked in self._asked.items())

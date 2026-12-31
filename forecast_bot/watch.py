@@ -26,7 +26,7 @@ from forecast_bot.llm import QuotaExhausted, Reply
 from forecast_bot.loop import Member, Study
 from forecast_bot.pipeline import Forecast, ForecastError
 from forecast_bot.questions import BINARY, Question
-from forecast_bot.research import ENCYCLOPEDIA, HEADLINE, MARKET, NAMED, NEWS, PAGE, RESULT, Source, host
+from forecast_bot.research import COPY, ENCYCLOPEDIA, HEADLINE, MARKET, NAMED, NEWS, PAGE, RESULT, UNREAD, Source, host
 from forecast_bot.screen import CYAN, GREEN, GREY, WHITE, YELLOW, Screen, bar, big, count, percent
 
 KEY_PAGE = "https://aistudio.google.com/apikey"
@@ -60,6 +60,7 @@ class View(Screen):
         self.settings, self.engines = settings, engines  # the engines are the web searches, by name
         self.model, self.task, self.answered = "", "to write the plan", clock()  # who works, on what, and done when
         self.silent: Counter = Counter()  # places and pages that failed, by name
+        self.tally = None  # the bot's own count of pages, when it searches for real
         self.troubles: list[tuple[str, str, str]] = []  # a model, why it gave no answer, and what to say at the end
         self.facts: list[Fact] = []
         self.members: list[Member] = []
@@ -162,7 +163,10 @@ class View(Screen):
             self.put("Some of what it found:")
             self.titles(others)
         self.step("THE READING")
-        refused = f" {count(self.silent['A page'], 'page')} did not open." if self.silent["A page"] else ""
+        closed = self.tally.pages(UNREAD) if self.tally else self.silent["A page"]
+        refused = f" {count(closed, 'page')} did not open." if closed else ""
+        if self.tally and (helped := self.tally.pages(COPY)):
+            refused += f" {count(helped, 'page')} came through Keenable, because the site refused the bot."
         if pages:
             self.put(f"While it searched, the bot also read {count(len(pages), 'page')} in full.{refused}")
         else:
@@ -321,6 +325,7 @@ def run(args, settings: Settings) -> int:
         forecaster = cli.build_forecaster(settings)  # the live bot's own, and without Claude
         forecaster.clock = forecaster.loop.clock = here
     view = View(sys.stdout, settings, [engine.name for engine in forecaster.loop.research.engines])
+    view.tally = getattr(forecaster.loop.research, "tally", None)
     view.listen(forecaster.loop.pool.models)
     forecaster.loop.observer = view
     log, ear = logging.getLogger("forecast_bot"), logging.Handler()
