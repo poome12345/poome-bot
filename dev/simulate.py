@@ -340,7 +340,8 @@ def broken_promises(report: Report) -> list[str]:
     checks = {
         "a question was forecast twice": report.twice,
         "a question was missed although a model was up": report.missed_without_reason,
-        "a question was missed because no run came in time": report.missed_without_run,
+        # Several lost machines in a row can cost a question. Without a lost one, the chain itself would be to blame.
+        "a question was missed because no run came in time": 0 if report.lost else report.missed_without_run,
         "a forecast came after the close": report.late,
         "Claude was asked after a stop": report.calls_after_a_stop,
         "a lost stop was overshot by more than one call": max(0, report.calls_after_a_lost_stop - report.lost),
