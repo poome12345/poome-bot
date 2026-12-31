@@ -1,8 +1,8 @@
 """Replaying closed questions: what the bot would have said on the day, and how far off that was.
 
-The questions come from past tournament rounds, so they are like the ones the bot will meet. It only sees pages dated
-before the day on which each question opened, and nothing is posted. It sees less than the live bot does: not the page
-that a question names, no market prices and no data series.
+It only sees pages dated before the day on which each question opened, and nothing is posted. It sees less than the live
+bot does: not the page that a question names, no market prices and no data series. Next to its points stand those of the
+crowd: the price on Polymarket at that moment, or what the other bots of a tournament said together.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ def points(question: Question, value) -> float:
 
 
 def crowd_value(question: Question):
-    """What the other bots said together, in the form of a forecast of this bot, or None."""
+    """What the crowd said, in the form of a forecast of this bot, or None."""
     said = question.crowd
     if not said:
         return None
@@ -125,7 +125,7 @@ def summary(rows: list[dict]) -> list[str]:
         ("points", "The bot"),
         ("free_points", "Its free models alone"),
         ("claude_points", "Claude alone"),
-        ("crowd_points", "The other bots together"),
+        ("crowd_points", "The crowd"),
     ):
         values = [row[name] for row in rows if row.get(name) is not None]
         if values:
@@ -133,7 +133,7 @@ def summary(rows: list[dict]) -> list[str]:
             lines.append(f"{words}: {_mean(values)} a question over {len(values)}; better than chance on {better}.")
     for first, second, words in (
         ("points", "free_points", "What Claude adds"),
-        ("points", "crowd_points", "The bot against the other bots together"),
+        ("points", "crowd_points", "The bot against the crowd"),
     ):
         pairs = [r for r in rows if r.get(first) is not None and r.get(second) is not None]
         if first == "points" and second == "free_points":
@@ -149,7 +149,7 @@ def _mean(values: list[float]) -> str:
 
 
 def worst(rows: list[dict], count: int) -> list[dict]:
-    """The biggest misses: where the bot lost most against the other bots, or against chance if they are not known."""
+    """The biggest misses: where the bot lost most against the crowd, or against chance if there is none."""
 
     def loss(row: dict) -> float:
         return row["points"] - (row["crowd_points"] if row.get("crowd_points") is not None else 0.0)

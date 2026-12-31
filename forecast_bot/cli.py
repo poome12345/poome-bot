@@ -52,7 +52,7 @@ def _parser() -> argparse.ArgumentParser:
     run.set_defaults(command=_run)
 
     again = commands.add_parser("replay", help="forecast closed questions of past rounds as if they were new")
-    again.add_argument("--rounds", required=True, help="past tournaments, separated by commas")
+    again.add_argument("--rounds", required=True, help="such as polymarket-2026-12-08, separated by commas")
     again.add_argument("--closed-after", type=date.fromisoformat, default=MODELS_KNOW_UNTIL)
     again.add_argument("--count", type=int, default=20)
     again.add_argument("--skip", type=int, default=0, help="leave out this many of the fixed order first")
@@ -238,22 +238,38 @@ def _seal(forecasts: list, path: Path, settings: Settings) -> None:
         log.warning("no notes were kept: %s", logs.describe(error))
 
 
-def _replay(args, settings: Settings) -> int:
-    from forecast_bot import notes, replay
+def _round(name: str, args, settings: Settings) -> list:
+    """The questions of one past round: a day on Polymarket, or a tournament in which this bot took part."""
+    import requests
+
+    from forecast_bot import polymarket, replay
     from forecast_bot.platform import Platform
 
+    day = polymarket.day_of(name)
+    if day:
+        if day < args.closed_after:
+            log.error("the models may know the answers: pick a day after %s", args.closed_after)
+            return []
+        found = polymarket.round_questions(requests.Session(), day, args.count, args.skip)
+    else:
+        cutoff = datetime.combine(args.closed_after, datetime.min.time(), UTC)
+        listed = Platform(settings.metaculus_token).resolved_questions(name)
+        found = replay.pick([q for q in listed if q.close_time and q.close_time >= cutoff], args.count, args.skip)
+    log.info(
+        "%s: %d questions, %d with what others said", logs.scrub(name), len(found), sum(bool(q.crowd) for q in found)
+    )
+    return found
+
+
+def _replay(args, settings: Settings) -> int:
+    from forecast_bot import notes, replay
+
     rounds = [name.strip() for name in args.rounds.split(",") if name.strip()]
-    platform = Platform(settings.metaculus_token)
-    cutoff = datetime.combine(args.closed_after, datetime.min.time(), UTC)
     questions = []
     for name in rounds:
-        found = platform.resolved_questions(name)
-        recent = [q for q in found if q.close_time and q.close_time >= cutoff]
-        crowd = sum(1 for q in recent if q.crowd)
-        log.info("%s: %d resolved questions, %d closed late enough, %d with what the other bots said",
-                 logs.scrub(name), len(found), len(recent), crowd)  # fmt: skip
-        questions += recent
-    questions = replay.pick(questions, args.count, args.skip)
+        questions += _round(name, args, settings)
+    if len(rounds) > 1:
+        questions = replay.pick(questions, args.count)
     if args.list or not questions:
         return 0 if questions else 1
     if not settings.gemini_api_key or not args.notes:

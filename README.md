@@ -65,10 +65,14 @@ Set these under **Settings > Secrets and variables > Actions > Variables**. All 
 
 ## Measuring it: replays
 
-**Actions > Replay > Run workflow** lets the bot forecast closed questions of past rounds as if they were new. It sees only
-pages dated before the day each question opened, posts nothing, and asks Claude only if you tick that box, always within
-the plan guard. A replay knows less than the live bot: not the page a question names, no market prices, no data series.
-The Forecast job waits while a replay runs, so don't start one on a day with many open questions.
+**Actions > Replay > Run workflow** lets the bot forecast closed questions as if they were new. It sees only pages dated
+before the day replayed, posts nothing, and asks Claude only if you tick that box, always within the plan guard. A replay
+knows less than the live bot: not the page a question names, no market prices, no data series. The Forecast job waits
+while a replay runs, so don't start one on a day with many open questions.
+
+Metaculus shows the answer to an old question only to a bot that forecast it. So a round is either a tournament in which
+this bot took part, or a past day on Polymarket such as `polymarket-2026-12-08`: questions that were open on that day and
+due to end within about two weeks, with the market's price at that moment as the number to beat.
 
 ## Privacy
 
@@ -95,7 +99,7 @@ python -m pytest -q                        # offline; uses the real Claude Code 
 ruff check .
 python dev/simulate.py --seeds 40          # whole rounds with a pretend world, and one table
 python -m forecast_bot run --dry-run --sample 3 --out x.private.json     # closed questions, posts nothing
-python -m forecast_bot replay --rounds minibench-2026-11-30 --list       # how many closed questions there are
+python -m forecast_bot replay --rounds polymarket-2026-12-08 --list      # how many closed questions there are
 ```
 
 Start reading at `forecast_bot/pipeline.py`, then `loop.py`, `plan_guard.py` and `claude_plan.py`. The pinned packages

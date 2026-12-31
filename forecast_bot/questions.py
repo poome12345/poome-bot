@@ -43,8 +43,8 @@ class Question:
     # Backtests only: the moment replayed (default: the open time) and the market price just before it.
     as_of: datetime | None = None
     market_prob: float | None = None
-    # Replays only: what the other bots said together, in the form Metaculus stores it. It is read for resolved
-    # questions alone, so that a live forecast can't follow the crowd.
+    # Replays only: what the crowd said, in the form Metaculus stores it (for yes/no: the shares of no and yes). It is
+    # read for resolved questions alone, so that a live forecast can't follow the crowd.
     crowd: tuple[float, ...] | None = None
 
     @property

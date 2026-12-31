@@ -53,6 +53,7 @@ PAGE_SECONDS = 40.0
 NAMED_PAGES = 3
 FIRST_PAGES = 3
 FOLLOW_PAGES = 5
+MARKET_HOSTS = ("polymarket.com", "manifold.markets", "kalshi.com")  # a replay is measured against their prices
 NEWS_ITEMS = 10
 NEWS_LOOKBACK_DAYS = 30
 GOOGLE_NEWS = "https://news.google.com/rss/search"
@@ -228,7 +229,8 @@ class Researcher:
         """The same for a replay: extracts of pages from before `as_of`, because the pages themselves show today."""
         able = [engine for engine in self.engines if hasattr(engine, "archive")]
         jobs = [(engine.name, lambda e=engine, q=query: e.archive(q, as_of)) for query in queries for engine in able]
-        hits = _merged(self._all(jobs, SEARCH_SECONDS))
+        found = _merged(self._all(jobs, SEARCH_SECONDS))
+        hits = [hit for hit in found if not host(hit.url).endswith(MARKET_HOSTS)]
         return [
             Source(PAGE, hit.title, hit.url, hit.published, hit.snippet)
             if rank < page_count
