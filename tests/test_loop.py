@@ -92,13 +92,43 @@ def test_the_second_look_sees_the_age_the_sites_and_the_sum():
     move = {"now": 165.05, "needed": 184, "direction": "up", "any_time": True, "last_day": "2026-12-11",
             "usual_daily_percent": 3, "weekends": False}  # fmt: skip
     raw = json.loads(study_json(facts=[{"claim": "It closed at $165.05.", "quote": "The share closed at $165.05"}]))
-    raw |= {"move": move, "checks": {"age": "Two days old.", "alone": 5, "made up": "no"}}
+    raw |= {"move": move, "checks": {"time": "Two days old.", "alone": 5, "made up": "no"}}
     model = ScriptedModel("flash", [PLAN, json.dumps(raw)])
     result = FreeLoop(model, More([FIRST, price]), Settings(), lambda: NOW).study(question())
     last = model.calls[2]["prompt"]
     assert "2026-12-04 (2 days ago)" in last and "found only on shares.example.org" in last
     assert "Worked out by code from your numbers: From 165.05 (on 2026-12-04) to 184" in last
-    assert result.sums.startswith("From 165.05") and result.checks == {"age": "Two days old."}
+    assert result.sums.startswith("From 165.05") and result.checks == {"time": "Two days old."}
+
+
+def test_a_second_look_adds_to_the_facts_and_marks_the_doubtful_ones():
+    first = study_json(facts=[GOOD, BAD])
+    second = json.loads(study_json("Probability: 60%", facts=[{"claim": "It is new.", "quote": "NEW It rains"}]))
+    model = ScriptedModel("flash", [PLAN, first, json.dumps(second | {"doubtful": [1, "x"]})])
+    result = FreeLoop(model, More([FIRST]), Settings(), lambda: NOW).study(question())
+    assert "1. 2026-12-06 (today): It rains." in model.calls[2]["prompt"]
+    assert [(fact.claim, fact.doubtful) for fact in result.facts] == [
+        ("It is new.", False),
+        ("It will rain.", False),  # never verified, and it says so itself
+        ("It rains.", True),
+    ]
+    assert result.facts[2].line(NOW).startswith("- (doubtful) 2026-12-06 (today): It rains.")
+
+
+def test_an_address_among_the_searches_is_opened_or_read_as_a_search():
+    wishes = ["flood risk", "https://www.google.com/search?q=rain+today&hl=en", "https://rain.example.org/now"]
+    result, _, research = study(PLAN, study_json(missing=wishes))
+    assert research.calls[-1][1:3] == (["flood risk", "rain today"], ["https://rain.example.org/now"])
+    assert result.looked_up == ["flood risk", "rain today", "https://rain.example.org/now"]
+
+
+def test_every_later_step_is_told_what_a_yes_means():
+    plan = json.dumps(json.loads(PLAN) | {"yes_means": "No rain falls.", "period": "December, a fifth is over"})
+    model = ScriptedModel("flash", [plan, study_json(facts=[GOOD])])
+    result = FreeLoop(model, More([FIRST]), Settings(), lambda: NOW).study(question())
+    assert result.yes_means == "No rain falls." and "December, a fifth is over" in result.outside_view
+    assert all("Yes means: No rain falls." in call["prompt"] for call in model.calls[1:]) and len(model.calls) == 3
+    assert study(plan, study_json(), kind="numeric")[0].yes_means == ""
 
 
 def test_only_a_yes_or_no_question_is_asked_about_a_move():

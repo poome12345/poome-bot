@@ -186,6 +186,14 @@ class Researcher:
     def report(self) -> list[str]:
         return self.tally.lines()
 
+    def has_news(self, today: datetime) -> bool:
+        """Whether Google News answers this machine. It refuses some of GitHub's, for as long as they run."""
+        try:
+            return bool(self._headlines("economy", None, today))
+        except Exception as error:
+            log.info("Google News: %s", describe(error))
+            return False
+
     def _all(self, jobs: list[tuple[str, Callable]], seconds: float) -> list:
         """`gather`, with a note of which source found something."""
         results = gather(jobs, seconds)

@@ -75,10 +75,11 @@ def build(
     today: datetime,
     limit: int = MAX_TOKENS,
     sums: str = "",
+    yes_means: str = "",
 ) -> str:
     """The brief. When it would get too long, the sections added last are the first to be cut.
 
-    `sums` is what code worked out about a price that has to reach a level.
+    `sums` is what code worked out about a price that has to reach a level. `yes_means` says what a Yes stands for.
     """
     rule, lines = prompts.answer_lines(question)
     if question.type == MULTIPLE_CHOICE and tokens(lines) > 0.15 * limit:  # the options are listed above already
@@ -102,6 +103,7 @@ def build(
 
     words = keywords(question.title, 12)
     add(own, "HOW IT RESOLVES", question.resolution_criteria, 0.25)
+    add(own, "WHAT A YES MEANS, AS ANOTHER READER UNDERSTANDS IT", yes_means, 0.03)
     add(own, "WORKED OUT BY CODE", sums, 0.06)
     add(own, "FINE PRINT", question.fine_print, 0.12)
     if facts:

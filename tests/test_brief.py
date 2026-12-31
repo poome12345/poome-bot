@@ -166,7 +166,8 @@ def test_the_brief_says_how_old_a_fact_is_who_has_it_and_what_code_worked_out():
     fact = Fact(
         "Rates were held.", "on hold for now", "2026-12-02", "https://news.example.com/x", ("news.example.com",)
     )
-    text = build(question(), [fact], [], "Rare.", NOW, sums="From 3.5 to 4 is a move of +14.3%.")
+    text = build(question(), [fact], [], "Rare.", NOW, sums="From 3.5 to 4 is +14.3%.", yes_means="They go up.")
+    assert "\nThey go up.\n" in text.split("<web>")[0]
     assert "2026-12-02 (4 days ago): Rates were held." in text and "(found only on news.example.com)" in text
     assert text.index("WORKED OUT BY CODE\nFrom 3.5 to 4") < text.index("<web>")
     assert "WORKED OUT BY CODE" not in build(question(), [fact], [], "Rare.", NOW)

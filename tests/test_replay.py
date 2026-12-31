@@ -149,6 +149,9 @@ def test_the_command_writes_only_sealed_scores(tmp_path, monkeypatch, capfd, key
     assert cli.main([*command, "--list"]) == 0
     assert cli.main(command) == 2  # without a place for the sealed notes nothing starts
     out = tmp_path / "scores.sealed"
+    forecaster.loop.research.news = False  # this machine gets no headlines, so its scores would mean little
+    assert cli.main([*command, "--notes", str(out)]) == 3 and not out.exists()
+    forecaster.loop.research.news = True
     assert cli.main([*command, "--notes", str(out)]) == 0
     said = "".join(capfd.readouterr())
     assert "minibench-old: 2 questions, 0 with what others said" in said and "2 of 2 questions replayed" in said

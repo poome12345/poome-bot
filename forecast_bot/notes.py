@@ -57,6 +57,7 @@ def note(question: Question, forecast: Forecast, secrets: tuple[str, ...] = ()) 
         "rules": f"{question.resolution_criteria}\n{question.fine_print}".strip()[:RULES_CHARS],
         "outcomes": question.outcomes_text(),
         "outside_view": forecast.outside_view,
+        "yes_means": study.yes_means if study else "",
         "facts": [fact.line(study.today) for fact in study.facts] if study else [],
         "checks": dict(study.checks) if study else {},
         "sums": study.sums if study else "",
@@ -131,6 +132,8 @@ def show(row: dict) -> str:
         lines.append(f"The crowd said: {row['crowd']}" + _points(row, "crowd_points"))
     lines += [f"  {m['model']}: {m['value']}" + _points(m, "points") for m in row["members"]]
     lines += [f"Claude: {row['claude']}" if row.get("claude") else "", "", "RULES", row["rules"], ""]
+    if row.get("yes_means"):
+        lines += ["YES MEANS", row["yes_means"], ""]
     lines += ["OUTSIDE VIEW", row["outside_view"] or "(none)", "", "FACTS", *(row["facts"] or ["(none)"]), ""]
     if row.get("checks"):
         lines += ["ITS FOUR CHECKS", *[f"- {name}: {said}" for name, said in row["checks"].items()], ""]

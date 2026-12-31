@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from forecast_bot.prompts import MAX_FACTS
@@ -28,6 +28,7 @@ class Fact:
     date: str = ""
     url: str = ""
     outlets: tuple[str, ...] = ()  # the sites that report it, as far as the bot read; the one with the quote is first
+    doubtful: bool = False  # a second look did not bear it out
 
     def line(self, today: datetime | None = None) -> str:
         """The fact in one line. With `today` it also says how old the fact is and who else reports it."""
@@ -38,7 +39,8 @@ class Fact:
             how_old = age(self.date, today)
             day += f" ({how_old})" if how_old else ""
             site = self.reported()
-        parts = [f"- {day}:", self.claim, f'"{self.quote}"', f"({site})" if site else ""]
+        mark = "(doubtful) " if self.doubtful else ""
+        parts = [f"- {mark}{day}:", self.claim, f'"{self.quote}"', f"({site})" if site else ""]
         return " ".join(part for part in parts if part)
 
     def reported(self) -> str:
@@ -114,3 +116,14 @@ def _outlets(others: object, holder: Source, words: str, claim: str, day: str, p
         if words in body or (is_named and sum(word in body for word in key) >= SAME_STORY * len(key)):
             found.append(outlet(source))
     return tuple(dict.fromkeys(filter(None, found)))[:MAX_OUTLETS]
+
+
+def added(new: list[Fact], so_far: list[Fact], doubtful: object) -> list[Fact]:
+    """The facts of a second look together with the earlier ones, so that none is lost. `doubtful` holds the numbers,
+    counted from 1, of the earlier ones that it did not bear out."""
+    numbers = {str(number).strip() for number in (doubtful if isinstance(doubtful, list) else [doubtful])}
+    earlier = [replace(fact, doubtful=str(n) in numbers) for n, fact in enumerate(so_far, start=1)]
+    unique: dict[str, Fact] = {}
+    for fact in [*new, *earlier]:
+        unique.setdefault(plain(fact.quote or fact.claim), fact)
+    return sorted(unique.values(), key=lambda fact: (fact.doubtful, not fact.quote))[:MAX_FACTS]

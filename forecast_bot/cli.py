@@ -292,6 +292,10 @@ def _replay(args, settings: Settings) -> int:
         forecaster.claude_in_replays = True
         if args.cache:
             forecaster.claude = replay.KeptClaude(claude, args.cache / "claude.jsonl")
+    research = getattr(forecaster.loop.research, "inner", forecaster.loop.research)
+    if not research.has_news(now()):  # half the news would be missing, and two versions could not be compared
+        log.error("Google News refuses this machine. Start the replay again, and GitHub gives it another one.")
+        return 3
     rows = replay.replay(questions, forecaster, settings, now, args.minutes)
     report = [*_report(forecaster), *(sorted(claude.guard.notes) if claude else [])]
     for line in report:
