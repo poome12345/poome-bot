@@ -68,6 +68,14 @@ def test_unopened_and_resolved_members_of_a_group_are_left_out():
     assert [q.question_id for q in due] == [3]
 
 
+def test_every_run_says_how_many_questions_are_open_and_whether_their_rules_came(caplog):
+    """A green run with nothing to do looks the same as a bot that reads the wrong list, or lists without rules."""
+    caplog.set_level("INFO", logger="forecast_bot")
+    listed = [closing(1, 5, resolution_criteria="It rains."), closing(2, 6, already_forecast=True)]
+    due_questions(FakePlatform({"season": listed, "minibench": []}), SETTINGS, NOW)
+    assert "season: 2 open, 1 with their rules" in caplog.text and "minibench: 0 open" in caplog.text
+
+
 def test_one_unreadable_tournament_is_counted_and_the_others_still_work():
     due, failures = due_questions(
         FakePlatform({"season": RuntimeError("503"), "minibench": [closing(1, 2)]}), SETTINGS, NOW

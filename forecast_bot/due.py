@@ -77,7 +77,10 @@ def due_questions(platform: Platform, settings: Settings, now: datetime, posted=
     failures = 0
     for tournament in tournaments(platform, settings, now):
         try:
-            for question in platform.open_questions(tournament):
+            listed = platform.open_questions(tournament)
+            known = sum(bool(question.resolution_criteria.strip()) for question in listed)
+            log.info("%s: %d open, %d with their rules", tournament, len(listed), known)
+            for question in listed:
                 found.setdefault(question.question_id, question)
         except Exception as error:
             log.error("tournament %s can't be read: %s", tournament, describe(error))
