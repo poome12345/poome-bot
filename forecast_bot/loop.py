@@ -1,6 +1,7 @@
 """The free part: a model plans its own searches, reads what they find, and forecasts.
 
-Free models have small daily quotas, so everything is batched into two or three requests for each question.
+It never trusts its first impression: it checks how old its facts are, who else reports them and how much must still
+change, and searches a second time. Free models have small daily quotas, so all of it fits in three requests.
 """
 
 from __future__ import annotations
@@ -14,8 +15,9 @@ from forecast_bot import extract, numeric, prompts
 from forecast_bot.config import Settings
 from forecast_bot.facts import Fact, check_facts, read_json, strings
 from forecast_bot.logs import describe
+from forecast_bot.moves import worked_out
 from forecast_bot.questions import BINARY, MULTIPLE_CHOICE, Question
-from forecast_bot.research import Source, gather, render
+from forecast_bot.research import Source, gather, keywords, render
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +42,11 @@ class Study:
     facts: list[Fact] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
     members: list[Member] = field(default_factory=list)
+    checks: dict[str, str] = field(default_factory=dict)  # the model's answers to the questions in prompts.CHECKS
+    sums: str = ""  # what code worked out about a price that has to reach a level
+    looked_up: list[str] = field(default_factory=list)  # the searches of the second look
+    draft: Member | None = None  # the forecast before the second look
+    today: datetime | None = None  # the moment for which all of this was read
 
 
 def read_value(text: str, question: Question, widening: float) -> float | dict | list:
@@ -81,9 +88,9 @@ class FreeLoop:
                 log.debug("the observer failed at the step %s: %s", step, describe(error))
 
     def study(self, question: Question, as_of: datetime | None = None, last_round_by: datetime | None = None) -> Study:
-        """Plan, search, read, and search once more if something is missing and `last_round_by` has not passed."""
+        """Plan, search, read, and search a second time unless `last_round_by` has passed."""
         today = as_of or self.clock()
-        study = Study()
+        study = Study(today=today)
         # The plan is written blind: it runs next to the first search and never sees what that finds.
         plan, first = gather(
             [
@@ -99,7 +106,7 @@ class FreeLoop:
             pages = [url for url in strings(plan.get("pages"), prompts.MAX_PAGES) if url.startswith("http")]
             self._look_up(study, strings(plan.get("searches"), prompts.MAX_SEARCHES), pages, as_of, today)
         outside_view = study.outside_view or "(not available)"
-        research = render(study.sources, question)
+        research = render(study.sources, question, today=today)
         self.tell("reading", study)
         self._read(study, prompts.read(question, outside_view, research, today), question)
         if not study.members:  # its answer could not be read: ask once more, in plain words
@@ -107,12 +114,16 @@ class FreeLoop:
             study.members = [member] if member else []
             return study
         in_time = last_round_by is None or self.clock() < last_round_by
-        if study.missing and in_time and self.pool.usable():
-            new = self._look_up(study, study.missing, [], as_of, today)
+        searches = study.missing or _second_sources(study.facts)
+        if searches and in_time and self.pool.usable():
+            study.looked_up, study.draft = searches, study.members[0]
+            new = self._look_up(study, searches, [], as_of, today)
             if new:
-                facts, draft = "\n".join(fact.line() for fact in study.facts), study.members[0].text
-                prompt = prompts.finish(question, outside_view, facts, draft, render(new, question), today)
-                self._read(study, prompt, question)
+                facts, draft = "\n".join(fact.line(today) for fact in study.facts), study.members[0].text
+                found = render(new, question, today=today)
+                self._read(
+                    study, prompts.finish(question, outside_view, facts, draft, found, today, study.sums), question
+                )
         return study
 
     def _look_up(self, study: Study, searches: list, pages: list, as_of, today) -> list[Source]:
@@ -148,10 +159,19 @@ class FreeLoop:
             return
         reasoning = " ".join(str(answer.get("reasoning") or "").split())
         study.members = [Member(model, f"{reasoning}\n{lines}", value)]
+        checks = answer.get("checks") if isinstance(answer.get("checks"), dict) else {}
+        study.checks = {name: said for name in prompts.CHECKS if (said := " ".join(strings(checks.get(name), 1)))}
+        study.sums = worked_out(answer.get("move"), study.facts, study.today) if question.type == BINARY else ""
         self.tell("read", study)
 
 
+def _second_sources(facts: list[Fact]) -> list[str]:
+    """Searches for another site with the same news, for a model that says nothing is missing."""
+    return [keywords(fact.claim, 8) for fact in facts if fact.quote][:2]
+
+
 def _outside_view(plan: dict) -> str:
-    rate = plan.get("base_rate")
-    rate = f"Base rate: {rate}" if isinstance(rate, str | int | float) and str(rate).strip() else None
+    rate, days = plan.get("base_rate"), plan.get("days_left")
+    within = f" for the {days} days left" if isinstance(days, int) and not isinstance(days, bool) and days > 0 else ""
+    rate = f"Base rate{within}: {rate}" if isinstance(rate, str | int | float) and str(rate).strip() else None
     return " ".join(strings([plan.get("reference_class"), rate], 2))

@@ -139,7 +139,7 @@ class View(Screen):
     def searching(self, study: Study, searches: list[str]) -> None:
         if study.members:
             self.step("A SECOND LOOK")
-            self.put("Something was still missing, so the bot searches once more:")
+            self.put("The bot never trusts its first impression, so it searches once more:")
             for words in searches:
                 self.put(words, "- ", by=6)
         self.line()

@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 
 import pytest
@@ -40,12 +41,12 @@ def test_the_reader_gets_everything_found_and_only_true_quotes_stay():
 def test_something_missing_leads_to_one_more_round_and_no_more():
     draft, final = study_json(missing=["flood risk"], facts=[GOOD]), study_json("Probability: 60%", missing=["again"])
 
-    class More(FakeResearch):
+    class Flood(FakeResearch):
         def follow(self, searches, pages, as_of, today):
             super().follow(searches, pages, as_of, today)
             return [PLANNED, Source(HEADLINE, "FLOOD-NEWS")] if "flood risk" in searches else [PLANNED]
 
-    model, research = ScriptedModel("flash", [PLAN, draft, final]), More([FIRST])
+    model, research = ScriptedModel("flash", [PLAN, draft, final]), Flood([FIRST])
     result = FreeLoop(model, research, Settings(), lambda: NOW).study(question())
     assert len(model.calls) == 3 and research.calls[-1][1] == ["flood risk"]
     last = model.calls[2]["prompt"]
@@ -69,11 +70,51 @@ def test_there_is_no_last_round_without_time_quota_or_new_findings():
     assert len(model.calls) == 2
 
 
-def test_an_unreadable_last_round_keeps_the_draft():
-    class More(FakeResearch):
-        def follow(self, searches, pages, as_of, today):
-            return [Source(HEADLINE, " ".join(searches))]
+class More(FakeResearch):
+    """Finds something new for every second search."""
 
+    def follow(self, searches, pages, as_of, today):
+        super().follow(searches, pages, as_of, today)
+        return [PLANNED] if pages else [Source(HEADLINE, f"NEW {' '.join(searches)}", "", "2026-12-06")]
+
+
+def test_a_model_that_misses_nothing_still_has_to_look_for_a_second_source():
+    model, research = ScriptedModel("flash", [PLAN, study_json(facts=[BAD, GOOD])]), More([FIRST])
+    result = FreeLoop(model, research, Settings(), lambda: NOW).study(question())
+    assert research.calls[-1][1] == ["It rains"] == result.looked_up  # only checked facts are worth confirming
+    assert len(model.calls) == 3 and result.draft.value == 0.3
+
+
+def test_the_second_look_sees_the_age_the_sites_and_the_sum():
+    price = Source(
+        PAGE, "Shares", "https://shares.example.org/x", "2026-12-04", "The share closed at $165.05 on Friday."
+    )
+    move = {"now": 165.05, "needed": 184, "direction": "up", "any_time": True, "last_day": "2026-12-11",
+            "usual_daily_percent": 3, "weekends": False}  # fmt: skip
+    raw = json.loads(study_json(facts=[{"claim": "It closed at $165.05.", "quote": "The share closed at $165.05"}]))
+    raw |= {"move": move, "checks": {"age": "Two days old.", "alone": 5, "made up": "no"}}
+    model = ScriptedModel("flash", [PLAN, json.dumps(raw)])
+    result = FreeLoop(model, More([FIRST, price]), Settings(), lambda: NOW).study(question())
+    last = model.calls[2]["prompt"]
+    assert "2026-12-04 (2 days ago)" in last and "found only on shares.example.org" in last
+    assert "Worked out by code from your numbers: From 165.05 (on 2026-12-04) to 184" in last
+    assert result.sums.startswith("From 165.05") and result.checks == {"age": "Two days old."}
+
+
+def test_only_a_yes_or_no_question_is_asked_about_a_move():
+    assert '"move"' in prompts.read(question(), "", "", NOW)
+    assert '"move"' not in prompts.read(question("numeric"), "", "", NOW)
+
+
+def test_the_base_rate_is_for_the_days_that_are_left():
+    plan = json.dumps(json.loads(PLAN) | {"days_left": 6})
+    assert study(plan, study_json())[0].outside_view.endswith("Base rate for the 6 days left: 25%")
+    for odd in (True, "six", -1, None):
+        plan = json.dumps(json.loads(PLAN) | {"days_left": odd})
+        assert study(plan, study_json())[0].outside_view.endswith("Base rate: 25%")
+
+
+def test_an_unreadable_last_round_keeps_the_draft():
     model = ScriptedModel("flash", [PLAN, study_json(missing=["flood risk"], facts=[GOOD]), "{broken"])
     result = FreeLoop(model, More([FIRST, PLANNED]), Settings(), lambda: NOW).study(question())
     assert result.members[0].value == 0.3 and result.facts[0].claim == "It rains."

@@ -82,7 +82,7 @@ class Forecaster:
         """The same facts, read by a different free model."""
         args = question, study.facts, study.sources, study.outside_view, today
         try:
-            prompt = f"{prompts.RULES}\n\n{brief.build(*args, limit=SECOND_BRIEF_TOKENS)}"
+            prompt = f"{prompts.RULES}\n\n{brief.build(*args, limit=SECOND_BRIEF_TOKENS, sums=study.sums)}"
         except brief.BriefTooLong:
             return []
         used = {member.model for member in study.members}
@@ -99,7 +99,7 @@ class Forecaster:
         if not replay and question.close_time and question.close_time - self.clock() < CLAUDE_NEEDS:
             return [], "Claude skipped: the question closes too soon"
         try:
-            text = brief.build(question, study.facts, study.sources, study.outside_view, today)
+            text = brief.build(question, study.facts, study.sources, study.outside_view, today, sums=study.sums)
             reply = self.claude.complete(text, question=None if replay else question.question_id)
         except (ClaudeSkipped, brief.BriefTooLong) as reason:
             return [], f"Claude skipped: {reason}"

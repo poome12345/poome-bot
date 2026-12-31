@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
@@ -430,12 +430,34 @@ def host(url: str) -> str:
     return (urlsplit(url).hostname or "").removeprefix("www.")
 
 
-def render(sources: list[Source], question: Question, limit: int = PROMPT_CHARS) -> str:
+def outlet(source: Source) -> str:
+    """The site a source is from. A headline has no address, but Google News ends its title with the paper's name."""
+    if source.url:
+        return host(source.url)
+    return source.title.rpartition(" - ")[2].strip()[:40] if " - " in source.title else ""
+
+
+def age(day: str, today: datetime) -> str:
+    """How long ago a day was. Models are bad at this sum, and it decides what a piece of news is worth."""
+    try:
+        days = (today.date() - date.fromisoformat(day)).days
+    except ValueError:
+        return ""
+    if days == 0:
+        return "today"
+    count = f"{abs(days)} day{'' if abs(days) == 1 else 's'}"
+    return f"{count} ago" if days > 0 else f"in {count}"
+
+
+def render(sources: list[Source], question: Question, limit: int = PROMPT_CHARS, today: datetime | None = None) -> str:
     """The sources as a prompt shows them, the most useful kinds first, up to `limit` characters."""
     order = list(SHOWN_CHARS)
     words, blocks, used = keywords(question.title, 12), [], 0
     for source in sorted(sources, key=lambda s: order.index(s.kind)):
-        heading = " | ".join(part for part in (source.kind, source.date or "undated", source.title, source.url) if part)
+        day = source.date or "undated"
+        if today and (how_old := age(source.date, today)):
+            day += f", {how_old}"
+        heading = " | ".join(part for part in (source.kind, day, source.title, source.url) if part)
         block = f"{heading}\n{excerpt(source.text, words, SHOWN_CHARS[source.kind])}".strip()
         if used + len(block) > limit:
             continue

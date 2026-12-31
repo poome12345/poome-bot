@@ -57,8 +57,11 @@ def note(question: Question, forecast: Forecast, secrets: tuple[str, ...] = ()) 
         "rules": f"{question.resolution_criteria}\n{question.fine_print}".strip()[:RULES_CHARS],
         "outcomes": question.outcomes_text(),
         "outside_view": forecast.outside_view,
-        "facts": [fact.line() for fact in study.facts] if study else [],
-        "missing": list(study.missing) if study else [],
+        "facts": [fact.line(study.today) for fact in study.facts] if study else [],
+        "checks": dict(study.checks) if study else {},
+        "sums": study.sums if study else "",
+        "looked_up": list(study.looked_up) if study else [],
+        "draft": compact(question, study.draft.value) if study and study.draft else None,
         "sources": [
             {"kind": s.kind, "title": s.title, "url": s.url, "date": s.date, "text": s.text[:SOURCE_CHARS]}
             for s in sources[:SOURCES]
@@ -129,8 +132,13 @@ def show(row: dict) -> str:
     lines += [f"  {m['model']}: {m['value']}" + _points(m, "points") for m in row["members"]]
     lines += [f"Claude: {row['claude']}" if row.get("claude") else "", "", "RULES", row["rules"], ""]
     lines += ["OUTSIDE VIEW", row["outside_view"] or "(none)", "", "FACTS", *(row["facts"] or ["(none)"]), ""]
-    if row["missing"]:
-        lines += ["LOOKED FOR IN A SECOND SEARCH", *[f"- {item}" for item in row["missing"]], ""]
+    if row.get("checks"):
+        lines += ["ITS FOUR CHECKS", *[f"- {name}: {said}" for name, said in row["checks"].items()], ""]
+    if row.get("sums"):
+        lines += ["WORKED OUT BY CODE", row["sums"], ""]
+    if row.get("looked_up"):
+        before = f" (its forecast until then: {row['draft']})" if row.get("draft") is not None else ""
+        lines += [f"SECOND SEARCH{before}", *[f"- {item}" for item in row["looked_up"]], ""]
     lines += ["SOURCES", *[f"- [{s['kind']}] {s['date'] or 'undated'} {s['title']} {s['url']}" for s in row["sources"]]]
     for m in row["members"]:
         lines += ["", f"--- {m['model']} ---", m["said"]]

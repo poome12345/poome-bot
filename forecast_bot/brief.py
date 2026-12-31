@@ -6,6 +6,7 @@ The free models' own forecasts are left out, so that Claude's view stays indepen
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import datetime
 
 from forecast_bot import prompts
@@ -73,8 +74,12 @@ def build(
     outside_view: str,
     today: datetime,
     limit: int = MAX_TOKENS,
+    sums: str = "",
 ) -> str:
-    """The brief. When it would get too long, the sections added last are the first to be cut."""
+    """The brief. When it would get too long, the sections added last are the first to be cut.
+
+    `sums` is what code worked out about a price that has to reach a level.
+    """
     rule, lines = prompts.answer_lines(question)
     if question.type == MULTIPLE_CHOICE and tokens(lines) > 0.15 * limit:  # the options are listed above already
         lines = "<exact name of the option>: PP%   (one line for each option)"
@@ -97,15 +102,16 @@ def build(
 
     words = keywords(question.title, 12)
     add(own, "HOW IT RESOLVES", question.resolution_criteria, 0.25)
+    add(own, "WORKED OUT BY CODE", sums, 0.06)
     add(own, "FINE PRINT", question.fine_print, 0.12)
     if facts:
-        add(web, "FACTS", "\n".join(filter(None, map(_fact_line, facts))), 0.33)
+        add(web, "FACTS", "\n".join(filter(None, (_fact_line(fact, today) for fact in facts))), 0.33)
     else:  # the free models gave nothing, so the first search has to speak for itself
         add(web, "WHAT A SEARCH FOUND", _found(sources, words), 0.40)
     add(own, "BACKGROUND", question.description, 0.08)
     named = [f"{host(s.url)}: {excerpt(s.text, words, int(0.42 * limit))}" for s in sources if s.kind == NAMED]
     add(web, "FROM THE PAGE THE QUESTION NAMES", "\n".join(named[:2]), 0.14)
-    add(own, "BASE RATE, WRITTEN BEFORE ANY NEWS WAS READ", outside_view, 0.05)
+    add(own, "A FIRST GUESS AT THE BASE RATE, MADE BEFORE ANY NEWS WAS READ", outside_view, 0.05)
     markets = [f"{s.title} -> {s.text}" for s in sources if s.kind == MARKET]
     add(web, "MARKET PRICES (found by key words; check that they ask the same thing)", "\n".join(markets), 0.07)
     series = [f"{s.title}: {s.text}" for s in sources if s.kind == SERIES]
@@ -125,11 +131,11 @@ def _clean(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text.encode("utf-8", "replace").decode("utf-8")).strip()
 
 
-def _fact_line(fact: Fact) -> str:
+def _fact_line(fact: Fact, today: datetime) -> str:
     """A fact without the free model's own forecast. A verified quote can stand without its claim."""
     if not _OWN_FORECAST.search(fact.claim):
-        return fact.line()
-    return Fact("", fact.quote, fact.date, fact.url).line() if fact.quote else ""
+        return fact.line(today)
+    return replace(fact, claim="").line(today) if fact.quote else ""
 
 
 def _found(sources: list[Source], words: str) -> str:

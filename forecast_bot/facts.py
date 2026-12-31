@@ -6,11 +6,15 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime
 
 from forecast_bot.prompts import MAX_FACTS
-from forecast_bot.research import Source, host
+from forecast_bot.research import Source, age, host, outlet
 
 SHORTEST_QUOTE = 10  # characters; anything shorter could be on any page
+SHORTEST_TITLE = 20  # the same for a headline that a model names as another source
+SAME_STORY = 0.5  # the share of a claim's words that a page must have to count as another source for it
+MAX_OUTLETS = 4
 _SAME = str.maketrans(
     {**dict.fromkeys("‘’‚‛′´`", "'"), **dict.fromkeys("“”„‟″«»", '"'), **dict.fromkeys("‐‑‒–—―−", "-"),
      **dict.fromkeys("\u00ad\u200b\u200c\u200d\u2060\ufeff", "")}
@@ -23,17 +27,24 @@ class Fact:
     quote: str = ""  # empty if the quote was not found, which leaves the claim unverified
     date: str = ""
     url: str = ""
+    outlets: tuple[str, ...] = ()  # the sites that report it, as far as the bot read; the one with the quote is first
 
-    def line(self) -> str:
+    def line(self, today: datetime | None = None) -> str:
+        """The fact in one line. With `today` it also says how old the fact is and who else reports it."""
         if not self.quote:
             return f"- (not verified) {self.claim}"
-        parts = [
-            f"- {self.date or 'undated'}:",
-            self.claim,
-            f'"{self.quote}"',
-            f"({host(self.url)})" if self.url else "",
-        ]
+        day, site = self.date or "undated", host(self.url)
+        if today is not None:
+            how_old = age(self.date, today)
+            day += f" ({how_old})" if how_old else ""
+            site = self.reported()
+        parts = [f"- {day}:", self.claim, f'"{self.quote}"', f"({site})" if site else ""]
         return " ".join(part for part in parts if part)
+
+    def reported(self) -> str:
+        if len(self.outlets) == 1:
+            return f"found only on {self.outlets[0]}"
+        return f"found on {', '.join(self.outlets)}" if self.outlets else host(self.url)
 
 
 def read_json(text: str) -> dict:
@@ -83,7 +94,23 @@ def check_facts(raw: object, sources: list[Source]) -> list[Fact]:
         holder = next((s for s, body in named + pages if len(words) >= SHORTEST_QUOTE and words in body), None)
         if holder:
             day = date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else holder.date
-            facts.setdefault(words, Fact(claim, quote, day, holder.url))
+            outlets = _outlets(item.get("others"), holder, words, claim, day, pages)
+            facts.setdefault(words, Fact(claim, quote, day, holder.url, outlets))
         elif claim:
             facts.setdefault(claim.lower(), Fact(claim))
     return sorted(facts.values(), key=lambda fact: not fact.quote)[:MAX_FACTS]
+
+
+def _outlets(others: object, holder: Source, words: str, claim: str, day: str, pages: list) -> tuple[str, ...]:
+    """Every site that reports a fact: those with the same quote, and those the model names if they fit the claim."""
+    named = [plain(name).split("#")[0] for name in strings(others, 6)]
+    key = {word for word in re.findall(r"[\w.%-]+", plain(claim)) if len(word) > 3 or word.isdigit()}
+    found = [outlet(holder)]
+    for source, body in pages:
+        if day and source.date and source.date < day:
+            continue  # a page from before that day can't report it
+        address, title = plain(source.url).split("#")[0], plain(source.title)
+        is_named = any(name == address or (len(name) >= SHORTEST_TITLE and name in title) for name in named if name)
+        if words in body or (is_named and sum(word in body for word in key) >= SAME_STORY * len(key)):
+            found.append(outlet(source))
+    return tuple(dict.fromkeys(filter(None, found)))[:MAX_OUTLETS]

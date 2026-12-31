@@ -160,3 +160,13 @@ def test_broken_characters_can_be_sent():
 def test_a_close_far_away_or_unknown_is_fine():
     assert "an unknown date" in build(question(close_time=None), [], [], "", NOW)
     assert "2027" in build(question(close_time=NOW + timedelta(days=90)), [], [], "", NOW)
+
+
+def test_the_brief_says_how_old_a_fact_is_who_has_it_and_what_code_worked_out():
+    fact = Fact(
+        "Rates were held.", "on hold for now", "2026-12-02", "https://news.example.com/x", ("news.example.com",)
+    )
+    text = build(question(), [fact], [], "Rare.", NOW, sums="From 3.5 to 4 is a move of +14.3%.")
+    assert "2026-12-02 (4 days ago): Rates were held." in text and "(found only on news.example.com)" in text
+    assert text.index("WORKED OUT BY CODE\nFrom 3.5 to 4") < text.index("<web>")
+    assert "WORKED OUT BY CODE" not in build(question(), [fact], [], "Rare.", NOW)

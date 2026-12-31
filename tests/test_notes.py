@@ -28,7 +28,13 @@ def keys(tmp_path_factory):
 
 def forecast(**changes):
     q = question(**changes)
-    study = Study("25%", [Source(PAGE, "Radar", "https://a.org/", "2026-12-01", "x" * 9000)], missing=["rain totals"])
+    study = Study(
+        "25%",
+        [Source(PAGE, "Radar", "https://a.org/", "2026-12-01", "x" * 9000)],
+        looked_up=["rain totals"],
+        checks={"age": "One day old."},
+        sums="From 3 to 4 is a move of +33%.",
+    )
     return Forecast(q, 0.4, {}, "", [Member("flash", "Because plain-key.", 0.4)], "25%", "Claude used", study)
 
 
@@ -74,6 +80,7 @@ def test_every_kind_of_forecast_can_be_read_by_a_person():
     assert list(shown) == ["5%", "25%", "50%", "75%", "95%"] and shown["50%"] == "50"
     text = notes.show(notes.note(question(), forecast()))
     assert "THE BOT SAID: 0.4" in text and "- rain totals" in text and "Because plain-key." in text
+    assert "ITS FOUR CHECKS\n- age: One day old." in text and "WORKED OUT BY CODE\nFrom 3 to 4" in text
 
 
 def test_the_meter_is_kept_with_the_notes_and_shown_only_to_the_owner(tmp_path, keys, capsys):
