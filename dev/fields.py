@@ -2,7 +2,7 @@
 
     METACULUS_TOKEN=... python dev/fields.py bot-testing-area minibench
 
-Or on GitHub: Actions > Replay, with `dry_run` and `list_only` ticked and the tournament under `rounds`.
+Or on GitHub: Actions > Replay, with `dry_run` and `list_only` ticked and the tournaments under `rounds`.
 """
 
 import os
@@ -65,4 +65,4 @@ def main(tournaments: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:] or ["bot-testing-area", "minibench"])
+    main(" ".join(sys.argv[1:]).split() or ["bot-testing-area", "minibench"])
