@@ -148,6 +148,30 @@ def _mean(values: list[float]) -> str:
     return f"{statistics.fmean(values):+.1f} points{error}"
 
 
+LUCK = 2.0  # a difference counts if it is more than so many times its own give or take
+
+
+def compare(old: list[dict], new: list[dict], name: str = "points") -> dict:
+    """Two versions on the questions that both of them answered, with a verdict by rule and not by feeling."""
+    before = {row["question"]: row[name] for row in old if row.get(name) is not None}
+    pairs = [
+        (before[row["question"]], row[name]) for row in new if row.get(name) is not None and row["question"] in before
+    ]
+    if len(pairs) < 2:
+        return {"questions": len(pairs), "verdict": "unclear"}
+    gains = [after - was for was, after in pairs]
+    gain, error = statistics.fmean(gains), statistics.stdev(gains) / math.sqrt(len(gains))
+    verdict = "better" if gain > LUCK * error else "worse" if gain < -LUCK * error else "unclear"
+    return {
+        "questions": len(pairs),
+        "old": statistics.fmean(was for was, _ in pairs),
+        "new": statistics.fmean(after for _, after in pairs),
+        "gain": gain,
+        "error": error,
+        "verdict": verdict,
+    }
+
+
 def worst(rows: list[dict], count: int) -> list[dict]:
     """The biggest misses: where the bot lost most against the crowd, or against chance if there is none."""
 

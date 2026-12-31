@@ -1,0 +1,3 @@
+{"version": 1, "commit": "d9aa89c", "brain": "071b394491a0", "change": "the first version of the bot", "why": "a place to start from", "status": "kept", "runs": {}}
+{"version": 2, "commit": "6a5c986", "brain": "9740d954a8bb", "change": "four checks on time, sources, size and what others expect, first try", "why": "five big misses leaned on old news or on one small site", "against": 1, "status": "dropped", "runs": {}}
+{"version": 3, "commit": "ba5f88a", "brain": "ecf7130d393e", "change": "the four checks repaired, though that was eight changes in one go", "why": "the first try lost facts and answered one question backwards", "against": 1, "status": "testing", "runs": {}}

@@ -54,7 +54,7 @@ def _parser() -> argparse.ArgumentParser:
     run.set_defaults(command=_run)
 
     again = commands.add_parser("replay", help="forecast closed questions of past rounds as if they were new")
-    again.add_argument("--rounds", required=True, help="such as polymarket-2026-12-08, separated by commas")
+    again.add_argument("--rounds", required=True, help="study, closed, or names such as polymarket-2026-11-24")
     again.add_argument("--closed-after", type=date.fromisoformat, default=MODELS_KNOW_UNTIL)
     again.add_argument("--count", type=int, default=20)
     again.add_argument("--skip", type=int, default=0, help="leave out this many of the fixed order first")
@@ -70,6 +70,22 @@ def _parser() -> argparse.ArgumentParser:
     read.add_argument("--key", type=Path, required=True)
     read.add_argument("--worst", type=int, default=5, help="show this many of the biggest misses")
     read.set_defaults(command=_notes)
+
+    both = commands.add_parser("compare", help="two versions on the same questions, with a verdict (needs your key)")
+    both.add_argument("old", type=Path)
+    both.add_argument("new", type=Path)
+    both.add_argument("--key", type=Path, required=True)
+    both.add_argument("--by", choices=("points", "free_points", "claude_points"), default="points")
+    both.set_defaults(command=_compare)
+
+    draw = commands.add_parser("draw", help="draw the questions for one half of the exam and print their numbers")
+    draw.add_argument("--half", choices=("study", "closed"), required=True)
+    draw.add_argument("--days", required=True, help="days in the past, separated by commas")
+    draw.set_defaults(command=_draw)
+
+    rules = commands.add_parser("harness", help="where the project stands, and which of its own rules are broken")
+    rules.add_argument("--page", type=Path, help="also check the owner's page")
+    rules.set_defaults(command=_harness)
 
     test = commands.add_parser("backtest", help="score the free models on resolved questions; posts nothing")
     test.add_argument("--source", choices=("manifold", "metaculus", "file"), default="manifold")
@@ -253,13 +269,18 @@ def _round(name: str, args, settings: Settings) -> list:
     """The questions of one past round: a day on Polymarket, or a tournament in which this bot took part."""
     import requests
 
-    from forecast_bot import polymarket, replay
+    from forecast_bot import exam, polymarket, replay
     from forecast_bot.platform import Platform
 
     day = polymarket.day_of(name)
-    if day:
+    if name in (exam.STUDY, exam.CLOSED):
+        found = exam.questions(requests.Session(), name)[args.skip : args.skip + args.count]
+    elif day:
         if day < args.closed_after:
             log.error("the models may know the answers: pick a day after %s", args.closed_after)
+            return []
+        if exam.is_closed(day):
+            log.error("%s belongs to the closed half of the exam: use --rounds closed, which shows no question", day)
             return []
         found = polymarket.round_questions(requests.Session(), day, args.count, args.skip)
     else:
@@ -273,9 +294,12 @@ def _round(name: str, args, settings: Settings) -> list:
 
 
 def _replay(args, settings: Settings) -> int:
-    from forecast_bot import notes, replay
+    from forecast_bot import exam, notes, replay
 
     rounds = [name.strip() for name in args.rounds.split(",") if name.strip()]
+    if exam.CLOSED in rounds and len(rounds) > 1:
+        log.error("the closed half takes a run of its own")
+        return 2
     questions = []
     for name in rounds:
         questions += _round(name, args, settings)
@@ -293,7 +317,8 @@ def _replay(args, settings: Settings) -> int:
         if args.cache:
             forecaster.claude = replay.KeptClaude(claude, args.cache / "claude.jsonl")
     research = getattr(forecaster.loop.research, "inner", forecaster.loop.research)
-    if not research.has_news(now()):  # half the news would be missing, and two versions could not be compared
+    has_news = getattr(research, "has_news", None)  # an older version of the bot does not have it
+    if has_news and not has_news(now()):  # half the news would be missing, and two versions could not be compared
         log.error("Google News refuses this machine. Start the replay again, and GitHub gives it another one.")
         return 3
     rows = replay.replay(questions, forecaster, settings, now, args.minutes)
@@ -302,9 +327,51 @@ def _replay(args, settings: Settings) -> int:
         log.info(line)
     if not rows:
         return 1
+    if exam.CLOSED in rounds:
+        rows = exam.blind(rows, settings.gemini_api_key)
     notes.seal([notes.about_run(report, claude, now()), *rows], args.notes)
     log.info("%d of %d questions replayed; the scores are in the encrypted notes", len(rows), len(questions))
     return 0
+
+
+def _draw(args, settings: Settings) -> int:
+    import requests
+
+    from forecast_bot import exam
+
+    session, days = requests.Session(), [date.fromisoformat(day.strip()) for day in args.days.split(",")]
+    if min(days) <= MODELS_KNOW_UNTIL:
+        log.error("the models may know the answers: pick days after %s", MODELS_KNOW_UNTIL)
+        return 1
+    before = exam.questions(session, exam.STUDY) if args.half == exam.CLOSED else []
+    drawn = exam.draw(session, days, before)
+    log.info("DRAWN %s %s", args.half, json.dumps(drawn))  # numbers only: a title of the closed half is never shown
+    return 0
+
+
+def _compare(args, settings: Settings) -> int:
+    from forecast_bot import notes, replay
+
+    old, new = ([row for row in notes.unseal(file, args.key) if "run" not in row] for file in (args.old, args.new))
+    found = replay.compare(old, new, args.by)
+    if "gain" not in found:
+        print(f"{found['questions']} questions in both: too few to say anything.")
+        return 1
+    print(
+        f"{found['questions']} questions in both: {found['old']:+.1f} before, {found['new']:+.1f} now.\n"
+        f"Difference {found['gain']:+.1f}, give or take {found['error']:.1f}: {found['verdict']}. "
+        f"It takes more than {replay.LUCK * found['error']:.1f} to count."
+    )
+    return 0
+
+
+def _harness(args, settings: Settings) -> int:
+    from forecast_bot import harness
+
+    broken = harness.problems(page=args.page.read_text(encoding="utf-8") if args.page else None)
+    print("\n".join([*harness.state(), "", *(f"BROKEN: {line}" for line in broken or [])]).rstrip())
+    print("" if broken else "Every rule holds.")
+    return 1 if broken else 0
 
 
 def _notes(args, settings: Settings) -> int:
@@ -315,6 +382,10 @@ def _notes(args, settings: Settings) -> int:
         meter = ", ".join(f"{name.replace('_', ' ')} {share:.0%}" for name, share in run["meter"].items() if share)
         print("\n".join([f"Run of {run['at'][:16]}", *run["report"], f"Claude's meter: {meter or 'not read'}", ""]))
     rows = [row for row in everything if "run" not in row]
+    if any(row.get("blind") for row in rows):
+        print("The closed half of the exam: only the totals can be read.")
+        print("\n".join(replay.summary(rows)))
+        return 0
     closed = notes.closed_only(rows, now())
     if len(closed) < len(rows):
         print(f"{len(rows) - len(closed)} questions are still open, so their notes stay hidden.\n")

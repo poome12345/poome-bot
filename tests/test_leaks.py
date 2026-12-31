@@ -1,6 +1,7 @@
 """The whole program with marked keys, probabilities and reasoning. None of them may reach a public place."""
 
 import json
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -185,7 +186,8 @@ def world(tmp_path, monkeypatch, fresh_logging):
 
     def public(captured):
         files = [tmp_path / "summary.md", *(tmp_path / "state").glob("*")]
-        return captured.out + captured.err + "".join(path.read_text() for path in files if path.exists())
+        text = captured.out + captured.err + "".join(path.read_text() for path in files if path.exists())
+        return re.sub(r"T\d\d:\d\d:\d\d\.\d+", "", text)  # a time such as 19:33:52.8 is no forecast of 52.8
 
     return internet, public
 

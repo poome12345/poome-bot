@@ -14,7 +14,7 @@ import logging
 import re
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import UTC, date, datetime, timedelta
 
 import requests
@@ -24,6 +24,7 @@ from forecast_bot.questions import BINARY, Question, parse_time
 log = logging.getLogger(__name__)
 
 EVENTS = "https://gamma-api.polymarket.com/events"
+MARKETS = "https://gamma-api.polymarket.com/markets"
 PRICES = "https://data-api.polymarket.com/v2/prices-history"
 NAME = re.compile(r"polymarket-(\d{4}-\d{2}-\d{2})")
 PAGE = 100
@@ -59,17 +60,30 @@ def day_of(name: str) -> date | None:
     return date.fromisoformat(found.group(1)) if found else None
 
 
-def round_questions(session: requests.Session, day: date, count: int, skip: int = 0) -> list[Question]:
-    """Up to `count` questions of one round, one from each event, always in the same mixed order."""
-    moment = datetime(day.year, day.month, day.day, 15, tzinfo=UTC)
+def moment_of(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day, 15, tzinfo=UTC)
+
+
+def round_questions(
+    session: requests.Session, day: date, count: int, skip: int = 0, before: Iterable[Question] = ()
+) -> list[Question]:
+    """Up to `count` questions of one round, one from each event, always in the same mixed order.
+
+    `before` holds questions of other rounds. Their events are left out, and they count as alike.
+    """
+    moment, before = moment_of(day), list(before)
     why: Counter = Counter()  # why events and questions were left out, for the log
     events = [event for event in _events(session, moment) if _wanted(event, why)]
     events.sort(key=lambda event: hashlib.sha256(str(event.get("id")).encode()).hexdigest())
     found: list[Question] = []
-    topics: list[set[str]] = []
+    asked = {question.url for question in before}
+    topics = [_words_of(question.title) for question in before]
     for event in events:
         if len(found) >= skip + count:
             break
+        if _address(event) in asked:
+            why["events asked on another day"] += 1
+            continue
         if sum(len(_topic(event) & other) >= SHARED_WORDS for other in topics) >= MOST_ALIKE:
             why["events too much like two others"] += 1
             continue
@@ -138,22 +152,47 @@ def _question(session: requests.Session, event: dict, moment: datetime, why: Cou
         if price is None or not UNSURE[0] <= price <= UNSURE[1]:
             why["without a price" if price is None else "as good as settled"] += 1
             continue
-        rules = str(market.get("description") or event.get("description") or "").strip()
-        born = parse_time(market["startDate"])  # many rules only count what happens after the "market creation"
-        return Question(
-            post_id=0,
-            question_id=int(market["id"]),
-            type=BINARY,
-            title=" ".join(str(market["question"]).split()),
-            url=f"https://polymarket.com/event/{event.get('slug', '')}",
-            resolution_criteria=f"{rules}\n\nThis question was created on {born:%B} {born.day}, {born.year}.".strip(),
-            open_time=moment,
-            close_time=parse_time(market["endDate"]),
-            resolution=result,
-            tournament=f"polymarket-{moment:%Y-%m-%d}",
-            crowd=(1.0 - price, price),
-        )
+        return _built(market, event, moment, result, price)
     return None
+
+
+def _built(market: dict, event: dict, moment: datetime, result: str, price: float) -> Question:
+    rules = str(market.get("description") or event.get("description") or "").strip()
+    born = parse_time(market["startDate"])  # many rules only count what happens after the "market creation"
+    return Question(
+        post_id=0,
+        question_id=int(market["id"]),
+        type=BINARY,
+        title=" ".join(str(market["question"]).split()),
+        url=_address(event),
+        resolution_criteria=f"{rules}\n\nThis question was created on {born:%B} {born.day}, {born.year}.".strip(),
+        open_time=moment,
+        close_time=parse_time(market["endDate"]),
+        resolution=result,
+        tournament=f"polymarket-{moment:%Y-%m-%d}",
+        crowd=(1.0 - price, price),
+    )
+
+
+def _address(event: dict) -> str:
+    return f"https://polymarket.com/event/{event.get('slug', '')}"
+
+
+def by_number(session: requests.Session, number: str, day: date) -> Question | None:
+    """One question of an earlier draw, as it stood on that day. None if the service no longer has it like that."""
+    response = session.get(f"{MARKETS}/{number}", timeout=30)
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    market, moment = response.json(), moment_of(day)
+    try:
+        result = _result(market, moment)
+    except Unfit:
+        return None
+    price = _price(session, _list(market.get("clobTokenIds"))[0], moment)
+    if price is None:
+        return None
+    return _built(market, (market.get("events") or [{}])[0], moment, result, price)
 
 
 class Unfit(ValueError):

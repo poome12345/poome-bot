@@ -6,17 +6,23 @@ on:
   workflow_dispatch:
     inputs:
       rounds:
-        description: A past day on Polymarket, or a tournament this bot took part in
-        default: polymarket-2026-11-24
+        description: study or closed (the two halves of the exam), a past day on Polymarket, or a tournament this bot took part in
+        default: study
       count:
-        description: How many questions
-        default: "20"
+        description: How many questions at most
+        default: "300"
       skip:
         description: How many of the fixed order to leave out first
         default: "0"
       models:
-        description: Free models, best first. The same ones every time, or two versions can't be compared
+        description: Free models, best first, or "own" for the bot's own list. The same every time, or two versions can't be compared
         default: gemini-3.5-flash-lite,gemini-3.1-flash-lite
+      version:
+        description: Let an older version take the exam (the number of its commit on main)
+        default: ""
+      draw:
+        description: Only draw new exam questions from these days, separated by commas, for the half named above
+        default: ""
       claude:
         description: Ask Claude too, within the plan guard
         type: boolean
@@ -47,13 +53,14 @@ jobs:
     concurrency:
       group: claude-plan
       cancel-in-progress: false
-    timeout-minutes: 100
+    timeout-minutes: 145
     permissions:
       contents: write # for the state and notes branches only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # an older version can only be found in the history
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
@@ -63,6 +70,11 @@ jobs:
           python -m pip install -q --disable-pip-version-check --require-hashes -r requirements.txt
           npm ci --prefix claude-code --no-audit --no-fund --silent
           echo "$PWD/claude-code/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Think like an older version
+        if: inputs.version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash scripts/older_brain.sh "$VERSION"
       - name: Restore the bot's memory
         id: restore
         if: inputs.claude
@@ -87,9 +99,10 @@ jobs:
           key: replay-${{ github.run_id }}
           restore-keys: replay-
       - name: Replay
-        timeout-minutes: 60
+        timeout-minutes: 95
         env:
           ROUNDS: ${{ inputs.rounds }}
+          DRAW: ${{ inputs.draw }}
           COUNT: ${{ inputs.count }}
           SKIP: ${{ inputs.skip }}
           MODELS: ${{ inputs.models }}
@@ -117,8 +130,14 @@ jobs:
             CLAUDE_LEVEL=0 python -m forecast_bot run --dry-run --sample "$COUNT" --limit "$COUNT" --notes scores.sealed
             exit
           fi
-          export GEMINI_MODEL="${MODELS%%,*}" GEMINI_FALLBACK_MODELS="${MODELS#*,}"
-          options=(--rounds "$ROUNDS" --count "$COUNT" --skip "$SKIP" --cache .replay --notes scores.sealed)
+          if [ -n "$DRAW" ]; then
+            python -m forecast_bot draw --half "$ROUNDS" --days "$DRAW"
+            exit
+          fi
+          if [ "$MODELS" != "own" ]; then
+            export GEMINI_MODEL="${MODELS%%,*}" GEMINI_FALLBACK_MODELS="${MODELS#*,}"
+          fi
+          options=(--rounds "$ROUNDS" --count "$COUNT" --skip "$SKIP" --minutes 80 --cache .replay --notes scores.sealed)
           if [ "$ASK_CLAUDE" = "true" ]; then options+=(--with-claude); fi
           if [ "$LIST_ONLY" = "true" ]; then options+=(--list); fi
           python -m forecast_bot replay "${options[@]}"

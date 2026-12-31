@@ -46,6 +46,12 @@ def note(question: Question, forecast: Forecast, secrets: tuple[str, ...] = ()) 
     """Everything worth knowing about one forecast."""
     study = forecast.study
     sources = study.sources if study else []
+
+    def noted(name: str, empty):
+        """A part of the study. An older version of the bot, back for a comparison, may not have it."""
+        return getattr(study, name, empty) or empty
+
+    today, draft = noted("today", None), noted("draft", None)
     return {
         "question": question.question_id,
         "url": question.url,
@@ -57,12 +63,12 @@ def note(question: Question, forecast: Forecast, secrets: tuple[str, ...] = ()) 
         "rules": f"{question.resolution_criteria}\n{question.fine_print}".strip()[:RULES_CHARS],
         "outcomes": question.outcomes_text(),
         "outside_view": forecast.outside_view,
-        "yes_means": study.yes_means if study else "",
-        "facts": [fact.line(study.today) for fact in study.facts] if study else [],
-        "checks": dict(study.checks) if study else {},
-        "sums": study.sums if study else "",
-        "looked_up": list(study.looked_up) if study else [],
-        "draft": compact(question, study.draft.value) if study and study.draft else None,
+        "yes_means": noted("yes_means", ""),
+        "facts": [fact.line(today) if today else fact.line() for fact in noted("facts", [])],
+        "checks": dict(noted("checks", {})),
+        "sums": noted("sums", ""),
+        "looked_up": list(noted("looked_up", [])),
+        "draft": compact(question, draft.value) if draft else None,
         "sources": [
             {"kind": s.kind, "title": s.title, "url": s.url, "date": s.date, "text": s.text[:SOURCE_CHARS]}
             for s in sources[:SOURCES]

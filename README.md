@@ -105,18 +105,31 @@ Set these under **Settings > Secrets and variables > Actions > Variables**. All 
 - **Nothing shows yet that it forecasts well.** The bot it started from did not beat a constant 50% in its author's test.
   The Replay workflow is how this bot is measured.
 
-## Measuring it: replays
+## Measuring it: the exam
 
 **Actions > Replay > Run workflow** lets the bot forecast closed questions as if they were new. It sees only pages dated
 before the day replayed, posts nothing, and asks Claude only if you tick that box, always within the plan guard. A replay
 knows less than the live bot: not the page a question names, no market prices, no data series. The Forecast job waits
 while a replay runs, so don't start one on a day with many open questions.
 
-Metaculus shows the answer to an old question only to a bot that forecast it. So a round is either a tournament in which
-this bot took part, or a past day on Polymarket such as `polymarket-2026-12-08`: questions that were open on that day and
-due to end within about two weeks, with the market's price at that moment as the number to beat. Replays use the two free
-models with the biggest quotas, always the same ones, so that a difference between two versions is not a difference
-between two models.
+Every version of the bot takes the same exam, `harness/exam.json`: questions from Polymarket that were open on a past day
+and due to end within about two weeks, with the market's price at that moment as the number to beat. (Metaculus shows the
+answer to an old question only to a bot that forecast it.) The exam has two halves:
+
+- `study` may be read, question by question, to learn from the misses.
+- `closed` only ever gives points. Nobody can see which question went wrong, so a change that merely learned the study
+  half by heart shows up there.
+
+By default the two free models with the biggest quotas take it, always the same ones, so that a difference between two
+versions is not a difference between two models. `python -m forecast_bot compare OLD NEW --key YOUR.key` gives the verdict:
+better or worse only if the difference is over twice its own luck.
+
+## The harness
+
+`python -m forecast_bot harness` says where the project stands and which of its own rules are broken, and the tests run the
+same checks on every push. `harness/experiments.jsonl` lists every way of thinking the bot has had, and only one may be on
+trial at a time. When something goes wrong, a check is added. `CLAUDE.md` is the short rule book for any Claude that works
+here, and `.claude/agents/supervisor.md` is the one that checks its work.
 
 ## Privacy
 
