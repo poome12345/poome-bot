@@ -25,6 +25,8 @@ def now() -> datetime:
 def main(argv: list[str] | None = None) -> int:
     logs.setup()
     args = _parser().parse_args(argv)
+    if args.command is _watch:  # its screen has no room for raw log lines, except for a crash
+        log.handlers[0].setLevel(logging.ERROR)
     try:
         settings = Settings.from_env(os.environ)
         if args.tournament:
@@ -100,6 +102,14 @@ def _parser() -> argparse.ArgumentParser:
     calibrate.add_argument("--tuning", type=Path, required=True, help="rows written by backtest --out")
     calibrate.add_argument("--holdout", type=Path, required=True)
     calibrate.set_defaults(command=_calibrate)
+
+    watch = commands.add_parser("watch", help="watch the bot answer one question, step by step; posts nothing")
+    watch.add_argument("question", nargs="*", help="a yes/no question; without one, you are asked for it")
+    watch.add_argument("--closes", type=_day, metavar="YYYY-MM-DD", help="its last day (default: 30 days from now)")
+    watch.add_argument("--rules", default="", help="how it resolves, in your own words")
+    watch.add_argument("--demo", action="store_true", help="a show with made-up data: no key, no internet")
+    watch.add_argument("--fast", action="store_true", help="with --demo: without the pauses")
+    watch.set_defaults(command=_watch)
     return parser
 
 
@@ -361,3 +371,21 @@ def _calibrate(args, settings: Settings) -> int:
     report = calibration.evaluate(calibration.load_rows(args.tuning), calibration.load_rows(args.holdout))
     print(json.dumps(report, indent=2))
     return 0
+
+
+def _day(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("write the day like this: 2027-01-31") from None
+
+
+def _watch(args, settings: Settings) -> int:
+    print("Starting the bot...", flush=True)  # the first time, loading everything can take a while
+    try:
+        from forecast_bot import watch
+
+        return watch.run(args, settings)
+    except KeyboardInterrupt:
+        print("\n  Stopped. Nothing was posted.")
+        return 130

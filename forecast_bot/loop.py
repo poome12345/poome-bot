@@ -64,11 +64,21 @@ def ask(model, prompt: str, question: Question, settings: Settings, **options) -
 
 
 class FreeLoop:
+    observer: Callable[..., None] | None = None  # hears about every step; only the live view (watch.py) sets one
+
     def __init__(self, pool, research, settings: Settings, clock: Callable[[], datetime] = lambda: datetime.now(UTC)):
         self.pool = pool
         self.research = research
         self.settings = settings
         self.clock = clock
+
+    def tell(self, step: str, *news) -> None:
+        """Tell the observer, if there is one, what just happened. A mistake in it must never cost a forecast."""
+        if self.observer is not None:
+            try:
+                self.observer(step, *news)
+            except Exception as error:
+                log.debug("the observer failed at the step %s: %s", step, describe(error))
 
     def study(self, question: Question, as_of: datetime | None = None, last_round_by: datetime | None = None) -> Study:
         """Plan, search, read, and search once more if something is missing and `last_round_by` has not passed."""
@@ -83,12 +93,14 @@ class FreeLoop:
             STEP_SECONDS,
         )
         study.sources = first or []
+        self.tell("planned", plan, study)
         if plan:
             study.outside_view = _outside_view(plan)
             pages = [url for url in strings(plan.get("pages"), prompts.MAX_PAGES) if url.startswith("http")]
             self._look_up(study, strings(plan.get("searches"), prompts.MAX_SEARCHES), pages, as_of, today)
         outside_view = study.outside_view or "(not available)"
         research = render(study.sources, question)
+        self.tell("reading", study)
         self._read(study, prompts.read(question, outside_view, research, today), question)
         if not study.members:  # its answer could not be read: ask once more, in plain words
             member = ask(self.pool, prompts.forecast(question, research, outside_view, today), question, self.settings)
@@ -107,11 +119,13 @@ class FreeLoop:
         """Search, and return only what is new."""
         if not searches and not pages:
             return []
+        self.tell("searching", study, searches)
         job = ("The planned search", lambda: self.research.follow(searches, pages, as_of, today))
         found = gather([job], STEP_SECONDS)[0] or []
         known = {source.url or source.title for source in study.sources}
         new = [source for source in found if (source.url or source.title) not in known]
         study.sources += new
+        self.tell("found", study, new)
         return new
 
     def _json(self, prompt: str) -> tuple[dict, str]:
@@ -130,9 +144,11 @@ class FreeLoop:
             value = read_value(lines, question, self.settings.tail_widening)
         except Exception as error:
             log.warning("question %d: the reading by %s failed: %s", question.question_id, model, describe(error))
+            self.tell("unread", study)
             return
         reasoning = " ".join(str(answer.get("reasoning") or "").split())
         study.members = [Member(model, f"{reasoning}\n{lines}", value)]
+        self.tell("read", study)
 
 
 def _outside_view(plan: dict) -> str:

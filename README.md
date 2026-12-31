@@ -23,6 +23,42 @@ To set it up, follow [SETUP.md](SETUP.md).
 Each question is forecast once. If no model works, nothing is posted, because a skipped question scores 0 and a blind
 guess scores less.
 
+## Watch it work
+
+Watch the bot answer one yes/no question, step by step: its plan, its searches, the facts it checked, and what each
+free model says. This posts nothing and never asks Claude. On Windows, open PowerShell and paste one line at a time.
+
+1. Only once: install [uv](https://docs.astral.sh/uv/), which brings its own Python. Then open a new PowerShell window.
+
+   ```powershell
+   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+   ```
+
+2. The demo. It needs no key, and what it shows is made up. The first start downloads a little less than 100 MB.
+
+   ```powershell
+   uvx --python 3.13 --from "forecast-bot[run] @ https://github.com/poome12345/poome-bot/archive/refs/heads/main.zip" poome-bot watch --demo
+   ```
+
+3. A real question. The bot asks for your Gemini key. Paste it with a right-click: it stays hidden and is not saved.
+
+   ```powershell
+   uvx --python 3.13 --from "forecast-bot[run] @ https://github.com/poome12345/poome-bot/archive/refs/heads/main.zip" poome-bot watch "Will it snow in Montreal on January 3, 2027?" --closes 2027-01-03
+   ```
+
+Good to know:
+
+- `--closes` is the question's last day (without it: 30 days from now). `--rules "..."` says how it is decided.
+- Without a question, it asks for one. Do that if yours has a `$` in it, because PowerShell changes `$` between quotes.
+- A question uses 3 or 4 of the key's free requests for the day, more if a model fails. The live bot shares them if it
+  has the same key.
+- Ctrl+C stops it. `uvx --refresh` in place of `uvx` gets the newest version of the bot.
+- For a short command, run `uv tool install --python 3.13 "forecast-bot[run] @ ..."` once, with the same address. After
+  that, `poome-bot watch` is enough, and `uv tool upgrade --reinstall forecast-bot` updates it.
+
+Tested on Linux with a copy of that zip. The view was also tested with the Windows version of Python under Wine, with a
+stand-in for numpy. **Not tested yet:** a real Windows PC, the lines above, the address on GitHub, and a real key.
+
 ## How it protects the Claude plan
 
 - **It counts.** At most 30 calls in any 24 hours and 90 in any 7 days. A call is written down before it starts.
@@ -100,6 +136,7 @@ pip install --require-hashes -r requirements-dev.txt
 python -m pytest -q                        # offline; uses the real Claude Code against a stand-in if it is installed
 ruff check .
 python dev/simulate.py --seeds 40          # whole rounds with a pretend world, and one table
+python -m forecast_bot watch --demo        # the live view with made-up data
 python -m forecast_bot run --dry-run --sample 3 --out x.private.json     # closed questions, posts nothing
 python -m forecast_bot replay --rounds polymarket-2026-12-08 --list      # how many closed questions there are
 ```
