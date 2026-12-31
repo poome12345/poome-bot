@@ -28,7 +28,7 @@ on:
         type: boolean
         default: false
       list_only:
-        description: Only count the questions
+        description: Only count the questions, or with the box below, see which parts of them Metaculus sends
         type: boolean
         default: false
       dry_run:
@@ -134,6 +134,7 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then
             if [ "$ASK_CLAUDE" != "true" ]; then export CLAUDE_LEVEL=0; fi
             if [ "$ROUNDS" != "study" ]; then export TOURNAMENTS="$ROUNDS"; fi # otherwise the practice area
+            if [ "$LIST_ONLY" = "true" ]; then exec python dev/fields.py "${TOURNAMENTS:-bot-testing-area}"; fi
             python -m forecast_bot run --dry-run --sample "$COUNT" --limit "$COUNT" --skip "$SKIP" --notes scores.sealed
             exit
           fi
