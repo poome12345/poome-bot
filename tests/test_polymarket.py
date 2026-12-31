@@ -40,7 +40,8 @@ def service(events, prices=None):
 def test_a_round_is_a_day_and_its_questions_look_like_live_ones():
     session = service([event(1, market(11, outcomePrices='["1", "0"]'), tags=("politics", "world"))])
     (q,) = polymarket.round_questions(session, DAY, 5)
-    assert (q.title, q.resolution, q.resolution_criteria) == ("Will 11 happen by December 20?", "yes", "Rules 11.")
+    assert (q.title, q.resolution) == ("Will 11 happen by December 20?", "yes")
+    assert q.resolution_criteria == "Rules 11.\n\nThis question was created on December 1, 2026."
     assert q.open_time == MOMENT and q.close_time == datetime(2026, 12, 20, 12, tzinfo=UTC)
     assert q.crowd == (0.7, 0.3) and q.tournament == "polymarket-2026-12-08" and q.type == "binary"
     window = session.calls[0][2]["params"]

@@ -56,8 +56,8 @@ Good to know:
 - For a short command, run `uv tool install --python 3.13 "forecast-bot[run] @ ..."` once, with the same address. After
   that, `poome-bot watch` is enough, and `uv tool upgrade --reinstall forecast-bot` updates it.
 
-Tested on Linux with a copy of that zip. The view was also tested with the Windows version of Python under Wine, with a
-stand-in for numpy. **Not tested yet:** a real Windows PC, the lines above, the address on GitHub, and a real key.
+Tested on Linux with the address on GitHub, and with the Windows version of Python under Wine, with a stand-in for numpy.
+**Not tested yet:** a real Windows PC, and a real key in this view.
 
 ## How it protects the Claude plan
 

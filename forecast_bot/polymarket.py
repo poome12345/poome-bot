@@ -138,13 +138,15 @@ def _question(session: requests.Session, event: dict, moment: datetime, why: Cou
         if price is None or not UNSURE[0] <= price <= UNSURE[1]:
             why["without a price" if price is None else "as good as settled"] += 1
             continue
+        rules = str(market.get("description") or event.get("description") or "").strip()
+        born = parse_time(market["startDate"])  # many rules only count what happens after the "market creation"
         return Question(
             post_id=0,
             question_id=int(market["id"]),
             type=BINARY,
             title=" ".join(str(market["question"]).split()),
             url=f"https://polymarket.com/event/{event.get('slug', '')}",
-            resolution_criteria=str(market.get("description") or event.get("description") or "").strip(),
+            resolution_criteria=f"{rules}\n\nThis question was created on {born:%B} {born.day}, {born.year}.".strip(),
             open_time=moment,
             close_time=parse_time(market["endDate"]),
             resolution=result,
