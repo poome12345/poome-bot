@@ -3,9 +3,11 @@ from datetime import timedelta
 import pytest
 
 from forecast_bot import numeric
+from forecast_bot.comment import render_comment
 from forecast_bot.config import Settings
+from forecast_bot.facts import Fact
 from forecast_bot.llm import LlmError
-from forecast_bot.loop import FreeLoop
+from forecast_bot.loop import FreeLoop, Member, Study
 from forecast_bot.pipeline import Forecaster, ForecastError
 from forecast_bot.plan_guard import ClaudeSkipped
 from forecast_bot.prompts import PERCENTILES
@@ -152,7 +154,7 @@ def test_ranges_become_a_curve_that_metaculus_accepts(kind):
 
 def test_the_comment_explains_the_forecast_and_holds_no_key():
     fact = {"claim": "It rained.", "quote": "heavy rain is falling now", "url": SNIPPET.url}
-    leaked = "Found sk-ant-" "oat01-abcdefghijklmnop12."
+    leaked = "Found sk-ant-oat01-abcdefghijklmnop12."
     free = [PLAN, study_json(facts=[fact, {"claim": "Unproven."}], reasoning=leaked)]
     b = bot(free, claude=Claude("My view, plain-key.\nProbability: 50%"), gemini_api_key="plain-key")
     comment = b.forecast(question()).comment
@@ -171,3 +173,11 @@ def test_real_claude_code_judges_a_question_once_and_its_answer_counts(real_clau
     assert first.value == pytest.approx((0.3 + 0.4 + 0.42) / 3)
     again = b.forecast(question())
     assert again.claude == "Claude skipped: already asked about this question" and len(requests()) == 1
+
+
+def test_the_comment_keeps_the_reasoning_of_every_model_however_many_facts_there_are():
+    facts = [Fact("A claim of some length. " * 8, "a quote " * 20, "2026-12-05", "https://a.org/x") for _ in range(24)]
+    members = [Member(name, f"REASON-{name} " * 40, 0.4) for name in ("flash", "lite", "claude")]
+    text = render_comment(question(), 0.4, members, Study(facts=facts), Settings())
+    assert all(f"REASON-{member.model}" in text for member in members)
+    assert "**Facts (each quote" in text and len(text) <= 9000

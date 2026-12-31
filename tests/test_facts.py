@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from forecast_bot.facts import Fact, check_facts, read_json, strings
+from forecast_bot.facts import Fact, added, check_facts, read_json, strings
 from forecast_bot.research import HEADLINE, PAGE, Source
 
 STORY = Source(
@@ -132,3 +132,61 @@ def test_other_sites_count_if_they_have_the_quote_or_are_named_and_fit():
 def test_odd_lists_of_other_sites_add_nothing(others):
     (checked,) = check_facts([fact(quote="at 3.50-3.75% for now") | {"others": others}], [STORY, RETOLD, HEAD])
     assert checked.outlets == ("news.example.com",)
+
+
+STRIKE = "Officials said that a strike hit the town at dawn."
+
+
+def struck(text=STRIKE, published="", typed="2026-12-19"):
+    """What the bot notes about a strike when the model says that it was yesterday."""
+    page = Source(PAGE, "The town", "https://town.example.org/a", published, text)
+    (checked,) = check_facts([fact("The town was hit.", "a strike hit the town at dawn", page.url, typed)], [page])
+    return checked
+
+
+OLD_PAGE = "- 2026-12-19 (1 day ago, not confirmed: the page is from 2025-01-11): The town was hit."
+NO_DATE = "- 2026-12-19 (1 day ago, not confirmed: the page has no date): The town was hit."
+
+
+def test_a_fact_that_is_newer_than_its_page_says_so():
+    assert struck(published="2025-01-11").line(TODAY).startswith(OLD_PAGE)
+    assert struck(published="2026-12-19").line(TODAY).startswith("- 2026-12-19 (1 day ago): The town was hit.")
+    today_about_long_ago = struck(published="2026-12-20", typed="2026-11-02")
+    assert today_about_long_ago.line(TODAY).startswith("- 2026-11-02 (48 days ago): ")
+
+
+@pytest.mark.parametrize(
+    "day",
+    ["December 19, 2026", "Dec. 19, 2026", "19 December 2026", "the 19th of Dec 2026", "2026-12-19", "12/19/2026",
+     "19.12.2026"],
+)  # fmt: skip
+def test_a_day_that_the_page_names_itself_is_believed(day):
+    """A page that is kept up to date often shows the day on which it was first put up."""
+    for published in ("", "2021-05-01"):
+        assert struck(f"{STRIKE} Last change: {day}.", published).line(TODAY).startswith("- 2026-12-19 (1 day ago): ")
+
+
+def test_the_date_at_the_top_of_a_site_makes_no_old_story_new():
+    """Many sites show today's date above every article, however old it is."""
+    page = f"Saturday, December 19, 2026. Home. News. Weather. {'More about the town and its people. ' * 20}{STRIKE}"
+    assert struck(page, published="2025-01-11").line(TODAY).startswith(OLD_PAGE)
+
+
+@pytest.mark.parametrize("text", [STRIKE, f"{STRIKE} It was December 19.", f"{STRIKE} It was December 19, 2025."])
+def test_a_day_that_nothing_confirms_says_so(text):
+    assert struck(text).line(TODAY).startswith(NO_DATE)
+
+
+@pytest.mark.parametrize("typed", ["2026-13-45", "yesterday", "", None])
+def test_a_day_that_is_no_day_leaves_the_day_of_the_page(typed):
+    assert struck(published="2026-12-18", typed=typed).date == "2026-12-18"
+    assert struck(typed=typed).line(TODAY).startswith("- undated: The town was hit.")
+
+
+def test_a_second_look_never_pushes_out_what_the_first_one_found():
+    first, second = ([Fact(f"{look} {n}", f"quote of {look} look {n}") for n in range(12)] for look in ("old", "new"))
+    kept = added(second, first, [2])
+    assert len(kept) == 24 and [fact.claim for fact in kept[:4]] == ["new 0", "old 0", "new 1", "new 2"]
+    assert kept[-1].claim == "old 1" and kept[-1].doubtful
+    again = added([Fact("told again", "Quote of old look 3")], first, [])
+    assert len(again) == 12 and again[0].claim == "told again" and "old 3" not in [fact.claim for fact in again]

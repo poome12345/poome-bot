@@ -34,12 +34,12 @@ def render_comment(question: Question, value, members: list[Member], study: Stud
         "**Outside view, written before the research:**",
         study.outside_view or "(not available)",
     ]
-    if study.facts:
-        lines += ["", "**Facts (each quote was checked against its page):**"]
-        lines += [f"{fact.line()} {fact.url}".rstrip() for fact in study.facts]
     for number, member in enumerate(members, start=1):
         heading = f"**Forecast {number} ({member.model}): {summary(question, member.value)}**"
         lines += ["", heading, _trim(member.text, REASONING_CHARS)]
+    if study.facts:  # last, because a long list may be cut
+        lines += ["", "**Facts (each quote was checked against its page):**"]
+        lines += [f"{fact.line()} {fact.url}".rstrip() for fact in study.facts]
     return _trim(scrub("\n".join(lines), settings.secrets), COMMENT_CHARS)
 
 

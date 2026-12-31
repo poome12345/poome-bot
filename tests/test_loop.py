@@ -106,13 +106,13 @@ def test_a_second_look_adds_to_the_facts_and_marks_the_doubtful_ones():
     second = json.loads(study_json("Probability: 60%", facts=[{"claim": "It is new.", "quote": "NEW It rains"}]))
     model = ScriptedModel("flash", [PLAN, first, json.dumps(second | {"doubtful": [1, "x"]})])
     result = FreeLoop(model, More([FIRST]), Settings(), lambda: NOW).study(question())
-    assert "1. 2026-12-06 (today): It rains." in model.calls[2]["prompt"]
+    assert "1. 2026-12-06 (today, not confirmed: the page has no date): It rains." in model.calls[2]["prompt"]
     assert [(fact.claim, fact.doubtful) for fact in result.facts] == [
         ("It is new.", False),
         ("It will rain.", False),  # never verified, and it says so itself
         ("It rains.", True),
     ]
-    assert result.facts[2].line(NOW).startswith("- (doubtful) 2026-12-06 (today): It rains.")
+    assert result.facts[2].line(NOW).startswith("- (doubtful) 2026-12-06 (today, not confirmed")
 
 
 def test_an_address_among_the_searches_is_opened_or_read_as_a_search():
