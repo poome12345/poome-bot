@@ -120,14 +120,14 @@ answer to an old question only to a bot that forecast it.) The exam has two halv
 - `closed` only ever gives points. Nobody can see which question went wrong, so a change that merely learned the study
   half by heart shows up there.
 
-By default the two free models with the biggest quotas take it, always the same ones, so that a difference between two
-versions is not a difference between two models. `python -m forecast_bot compare OLD NEW --key YOUR.key` gives the verdict:
-better or worse only if the difference is over twice its own luck.
+By default the two free models with the biggest quotas take it, and each keeps its job, so that a difference between two
+versions is not a difference between two models. The run compares itself with the version it has to beat. The verdict is
+better or worse only if the difference is more than luck could do, and the run signs its notes with it.
 
 ## The harness
 
 `python -m forecast_bot harness` says where the project stands and which of its own rules are broken, and the tests run the
-same checks on every push. `harness/experiments.jsonl` lists every way of thinking the bot has had, and only one may be on
+same checks on every push. `harness/versions.jsonl` lists every way of thinking the bot has had, and only one may be on
 trial at a time. When something goes wrong, a check is added. `CLAUDE.md` is the short rule book for any Claude that works
 here, and `.claude/agents/supervisor.md` is the one that checks its work.
 

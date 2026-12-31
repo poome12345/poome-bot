@@ -141,10 +141,6 @@ class FakeResearch:
 
     def __init__(self, first=(), follow=()):
         self.found, self.more, self.calls = list(first), list(follow), []
-        self.news = True
-
-    def has_news(self, today):
-        return self.news
 
     def first(self, question, as_of, today):
         self.calls.append(("first", question.question_id, as_of))

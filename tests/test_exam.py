@@ -3,7 +3,7 @@ from datetime import date
 
 import pytest
 
-from forecast_bot import cli, exam, notes, polymarket, replay
+from forecast_bot import cli, exam, harness, notes, polymarket, replay
 from forecast_bot.exam import CLOSED, STUDY
 
 from .fakes import Response, Session, question
@@ -29,13 +29,13 @@ def shop(events):
 def paper(tmp_path, monkeypatch):
     path = tmp_path / "exam.json"
 
-    def write(study, closed):
-        path.write_text(json.dumps({STUDY: study, CLOSED: closed}))
+    def write(study, closed, read=None):
+        path.write_text(json.dumps({STUDY: study, CLOSED: closed, "read": read or {}}))
         return path
 
     monkeypatch.setattr(exam, "PAPER", path)
-    for function in (exam.paper, exam.is_closed, exam.questions):
-        monkeypatch.setattr(function, "__defaults__", (path,))
+    for function in (exam.paper, exam.is_closed, exam.known, exam.mark_read, exam.questions):
+        monkeypatch.setattr(function, "__defaults__", (*function.__defaults__[:-1], path))
     return write
 
 
@@ -53,7 +53,21 @@ def test_the_exam_is_always_the_same_and_says_what_is_missing(paper, caplog):
     first = exam.questions(shop(events), STUDY)
     assert [q.question_id for q in first] == [q.question_id for q in exam.questions(shop(events[::-1]), STUDY)]
     assert {q.question_id for q in first} == {10, 20, 30, 40, 50} and "1 of the 6 questions" in caplog.text
-    assert exam.is_closed(date(2026, 12, 15)) and not exam.is_closed(DAY)
+    # Every later day would show questions of the closed half, not only the days that are in it.
+    assert [exam.is_closed(date(2026, 12, day)) for day in (1, 8, 9, 15, 20)] == [False, False, True, True, True]
+
+
+def test_what_was_read_is_never_used_to_judge_a_later_version(paper):
+    events = [event(i, market(10 * i)) for i in range(1, 6)]
+    path = paper({"2026-12-08": [10, 20, 30, 40, 50]}, {"2026-12-15": [60]}, {"3": [10]})
+
+    def asked(version):
+        return {q.question_id for q in exam.questions(shop(events), STUDY, version)}
+
+    assert asked(2) == {10, 20, 30, 40, 50} and asked(3) == {20, 30, 40, 50}
+    assert exam.mark_read([10, 20, 60, 999], 4) == 1  # one was known, one is closed, one is in no exam
+    assert json.loads(path.read_text())["read"] == {"3": [10], "4": [20]}
+    assert asked(3) == {20, 30, 40, 50} and asked(4) == {30, 40, 50} and exam.mark_read([20], 5) == 0
 
 
 def test_an_event_is_never_asked_twice_in_the_exam():
@@ -63,43 +77,82 @@ def test_an_event_is_never_asked_twice_in_the_exam():
     assert list(drawn) == ["2026-12-08"] and {n // 10 for n in drawn["2026-12-08"]} == {1, 2, 5, 6, 7, 8}
 
 
-def test_the_closed_half_keeps_points_and_nothing_else(paper, monkeypatch, tmp_path, capfd, keys):  # noqa: F811
+@pytest.fixture
+def class_room(paper, monkeypatch, tmp_path, keys):  # noqa: F811
+    """A whole exam run with stand-ins: 30 questions in each half, and three versions on the list."""
     from .test_replay import bot
 
-    key, certificate = keys
+    _, certificate = keys
     monkeypatch.setattr(notes.seal, "__defaults__", (certificate,))
     monkeypatch.setattr(notes.unseal, "__defaults__", (certificate,))
-    paper({"2026-12-08": [10]}, {"2026-12-15": [20, 30]})
-    asked = [question(question_id=n, resolution="yes", title=f"SECRET-{n}", crowd=(0.4, 0.6)) for n in (20, 30)]
-    monkeypatch.setattr(exam, "questions", lambda session, half: asked if half == CLOSED else [])
-    monkeypatch.setattr(cli, "build_forecaster", lambda settings, claude=None, cache_dir=None: bot()[0])
+    paper({"2026-11-24": list(range(30))}, {"2026-12-15": list(range(100, 130))}, {"2": [0, 1, 2], "3": [3]})
+    halves = {
+        half: [
+            question(question_id=n, resolution="yes", title=f"SECRET-{n}", crowd=(0.4, 0.6))
+            for n in range(start, start + 30)
+        ]
+        for half, start in ((STUDY, 0), (CLOSED, 100))
+    }
+    listed = [{"version": n, "brain": f"{n}" * 12} | ({"against": 1} if n > 1 else {}) for n in (1, 2, 3)]
+    monkeypatch.setattr(exam, "questions", lambda session, half, version: halves[half])
+    monkeypatch.setenv("WORKERS", "1")  # the stand-ins answer in turn, so two runs are the same only one at a time
+    monkeypatch.setattr(exam, "has_news", lambda session: True)
+    monkeypatch.setattr(harness, "versions", lambda: listed)
     monkeypatch.setenv("GEMINI_API_KEY", "k")
-    out = tmp_path / "scores.sealed"
-    assert cli.main(["replay", "--rounds", "closed", "--notes", str(out)]) == 0
-    rows = [row for row in notes.unseal(out, key) if "run" not in row]
-    assert len(rows) == 2 and all(set(row) == {"question", "blind", *exam.KEPT} for row in rows)
-    assert "SECRET" not in json.dumps(rows) and not {20, 30} & {row["question"] for row in rows}
-    assert cli.main(["notes", str(out), "--key", str(key)]) == 0
+    monkeypatch.setenv("GEMINI_MODEL", "small-one")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "small-two")
+
+    def run(version, half, *answers, **settings):
+        monkeypatch.setattr(harness, "fingerprint", lambda: f"{version}" * 12)
+        made = bot(*answers)[0] if answers else bot()[0]
+        monkeypatch.setattr(cli, "build_forecaster", lambda *a, **kw: settings.update(kw) or made)
+        out = tmp_path / f"{version}-{half}.sealed"
+        assert (
+            cli.main(["replay", "--rounds", half, "--count", "300", "--cache", str(tmp_path), "--notes", str(out)]) == 0
+        )
+        receipt = out.with_suffix(".receipt")
+        return out, receipt.read_text().strip() if receipt.exists() else "", settings
+
+    return run
+
+
+def test_a_run_compares_itself_and_signs_its_notes(class_room, keys, capfd):  # noqa: F811
+    _, first, settings = class_room(1, STUDY)
+    assert first == "study-small-111111111111-first" and settings["steady"] is True
+    out, second, _ = class_room(2, STUDY)
+    assert second == "study-small-222222222222-unclear"  # it said exactly the same as version 1
+    said = notes.unseal(out, keys[0])[0]["run"]["report"]
+    assert any("on 27 questions" in line for line in said)  # three had been read before version 2 was built
+    log = capfd.readouterr().err
+    assert "version 2, study half, small team: the verdict is unclear" in log and "before," not in log
+
+
+def test_the_closed_half_keeps_totals_and_nothing_else(class_room, keys, capfd):  # noqa: F811
+    out, receipt, _ = class_room(3, CLOSED)
+    assert receipt == "closed-small-333333333333-unclear"  # version 1 has not taken this half yet
+    (row,) = [row for row in notes.unseal(out, keys[0]) if "run" not in row]
+    assert row["blind"] is True and row["questions"] == 30 and row["points"][0] == 30
+    assert "SECRET" not in json.dumps(notes.unseal(out, keys[0]))
+    assert cli.main(["notes", str(out), "--key", str(keys[0])]) == 0
     shown = "".join(capfd.readouterr())
-    assert "only the totals can be read" in shown and "The bot: +" in shown and "SECRET" not in shown
-    assert cli.main(["compare", str(out), str(out), "--key", str(key)]) == 0
-    said = capfd.readouterr().out
-    assert "2 questions in both" in said and "Difference +0.0, give or take 0.0: unclear." in said
-    assert cli.main(["replay", "--rounds", "closed,study", "--notes", str(out)]) == 2
+    assert "Only totals are kept" in shown and "the market: +18.2 points a question over 30" in shown
+    assert "SECRET" not in shown and cli.main(["compare", str(out), str(out), "--key", str(keys[0])]) == 1
 
 
-def test_code_names_match_between_runs_and_need_the_secret():
-    mine = [{"question": n, "points": float(n), "title": "x"} for n in (3, 1, 2)]
-    first, again = exam.blind(mine, "key"), exam.blind(mine[::-1], "key")
-    assert first == again and first == sorted(first, key=lambda row: row["question"])
-    assert not {row["question"] for row in first} & {row["question"] for row in exam.blind(mine, "other")}
+def test_a_part_of_a_half_or_an_unknown_version_gets_no_verdict(class_room, tmp_path, monkeypatch, capfd):
+    halves = {STUDY: {"2026-11-24": list(range(90))}, CLOSED: {}, "read": {}}
+    monkeypatch.setattr(exam, "paper", lambda path=None: halves)
+    assert class_room(2, STUDY)[1] == "" and "too few of the questions" in capfd.readouterr().err
+    assert class_room(9, STUDY)[1] == "" and "no version on the list" in capfd.readouterr().err
+    assert not (tmp_path / "points.jsonl").exists()
+    assert cli.main(["replay", "--rounds", "closed,study", "--notes", str(tmp_path / "x.sealed")]) == 2
 
 
 def test_a_closed_day_can_not_be_opened_by_its_name(paper, monkeypatch, capfd):
     paper({}, {"2026-12-15": []})
     monkeypatch.setattr(polymarket, "round_questions", lambda *args, **kw: 1 / 0)
     assert cli.main(["replay", "--rounds", "polymarket-2026-12-15", "--list"]) == 1
-    assert "belongs to the closed half" in capfd.readouterr().err
+    assert "shows questions of the closed half" in capfd.readouterr().err
 
 
 def test_a_draw_prints_numbers_and_no_title(paper, monkeypatch, capfd):
@@ -113,14 +166,41 @@ def test_a_draw_prints_numbers_and_no_title(paper, monkeypatch, capfd):
     assert cli.main(["draw", "--half", "study", "--days", "2026-10-08"]) == 1
 
 
-def rows(*values, name="points"):
-    return [{"question": n, name: value} for n, value in enumerate(values)]
+def rows(points, expected=None):
+    return [
+        {"question": n, "points": value, "expected": None if expected is None else expected[n]}
+        for n, value in enumerate(points)
+    ]
 
 
-def test_a_difference_counts_only_if_it_is_over_twice_its_luck():
-    old = rows(0, 10, -20, 30, 5, 5)
-    assert replay.compare(old, rows(20, 31, 1, 49, 26, 24))["verdict"] == "better"
-    assert replay.compare(old, rows(-20, -11, -41, 9, -16, -14))["verdict"] == "worse"
-    lucky = replay.compare(old, rows(200, 10, -20, 30, 5, 5))
-    assert lucky["verdict"] == "unclear" and lucky["gain"] == pytest.approx(200 / 6)
-    assert replay.compare(old, rows(1, name="free_points")) == {"questions": 0, "verdict": "unclear"}
+def test_a_gain_counts_only_if_it_is_more_than_luck_could_do():
+    old = [(-1) ** n * 20.0 for n in range(40)]
+    steady, wild = (
+        [value + 10 + n % 3 for n, value in enumerate(old)],
+        [value + 500 * (n == 7) for n, value in enumerate(old)],
+    )
+    assert exam.judge(rows(old), rows(steady))[0] == "better" and exam.judge(rows(steady), rows(old))[0] == "worse"
+    verdict, said = exam.judge(rows(old), rows(wild))
+    assert verdict == "unclear" and "The gain is +12.5, and up to 25.0 could be luck." in said[0]
+    assert exam.judge(rows(old[:19]), rows(steady[:19])) == ("unclear", ["Too few questions in both to say anything."])
+
+
+def test_the_calmer_yardstick_can_show_a_small_gain_but_never_hides_a_loss():
+    lucky, calm = [(-1) ** n * 60.0 for n in range(40)], [float(n % 5) for n in range(40)]
+    up = [value + 3 + n % 2 for n, value in enumerate(calm)]
+    noisy = [value + (-1) ** (n // 2) * 50 for n, value in enumerate(lucky)]
+    assert exam.judge(rows(lucky, calm), rows(noisy, up))[0] == "better"
+    lost = [value - 30 - n % 3 for n, value in enumerate(lucky)]
+    assert exam.judge(rows(lucky, calm), rows(lost, up))[0] == "worse"
+
+
+def test_the_points_to_expect_are_best_at_the_price_of_the_market():
+    assert replay.expected(0.5, 0.2) == 0
+    best = max(range(1, 100), key=lambda share: replay.expected(share / 100, 0.2))
+    assert best == 20
+
+
+def test_a_run_without_news_does_not_start():
+    good, refused = Response(text="<rss><item></item></rss>"), Response(503, text="")
+    assert exam.has_news(Session(lambda *a: good)) and not exam.has_news(Session(lambda *a: refused))
+    assert not exam.has_news(Session(lambda *a: Response(text="<html>Before you continue</html>")))

@@ -71,11 +71,10 @@ def _parser() -> argparse.ArgumentParser:
     read.add_argument("--worst", type=int, default=5, help="show this many of the biggest misses")
     read.set_defaults(command=_notes)
 
-    both = commands.add_parser("compare", help="two versions on the same questions, with a verdict (needs your key)")
+    both = commands.add_parser("compare", help="two runs on the study half, with a verdict (needs your key)")
     both.add_argument("old", type=Path)
     both.add_argument("new", type=Path)
     both.add_argument("--key", type=Path, required=True)
-    both.add_argument("--by", choices=("points", "free_points", "claude_points"), default="points")
     both.set_defaults(command=_compare)
 
     draw = commands.add_parser("draw", help="draw more questions for one half of the exam and print their numbers")
@@ -162,10 +161,11 @@ def build_claude(settings: Settings):
     )
 
 
-def build_forecaster(settings: Settings, claude=None, cache_dir: Path | None = None):
+def build_forecaster(settings: Settings, claude=None, cache_dir: Path | None = None, steady: bool = False):
+    """The whole bot. With `steady` the first free model always does the study, and the second the other forecast."""
     import requests
 
-    from forecast_bot.llm import CachingModel, Gemini, GeminiPool, RateLimiter
+    from forecast_bot.llm import CachingModel, Gemini, GeminiPool, RateLimiter, Steady
     from forecast_bot.loop import FreeLoop
     from forecast_bot.pipeline import Forecaster
     from forecast_bot.research import AskNews, Researcher
@@ -176,6 +176,8 @@ def build_forecaster(settings: Settings, claude=None, cache_dir: Path | None = N
     models = [Gemini(name, key, limiter=limiter, timeout=timeout, retry_budget=budget) for name in settings.models]
     pool = GeminiPool(models)
     second = GeminiPool(sorted(models, key=lambda model: "lite" not in model.name))  # the big quotas first
+    if steady:
+        pool, second = Steady(models[0]), Steady(models[1])
     session = requests.Session()
     asknews = None
     if settings.asknews_client_id and settings.asknews_secret:
@@ -192,8 +194,9 @@ def build_forecaster(settings: Settings, claude=None, cache_dir: Path | None = N
         from forecast_bot.backtest import CachingResearch
 
         cache_dir.mkdir(parents=True, exist_ok=True)
-        pool = CachingModel(pool, cache_dir / "answers.jsonl")
-        second = CachingModel(second, cache_dir / "second.jsonl")
+        kind = "steady-" if steady else ""  # answers by a stand-in must not come back as those of the model itself
+        pool = CachingModel(pool, cache_dir / f"{kind}answers.jsonl")
+        second = CachingModel(second, cache_dir / f"{kind}second.jsonl")
         research = CachingResearch(research, cache_dir / "research.jsonl")
     return Forecaster(FreeLoop(pool, research, settings, now), second, settings, claude, now)
 
@@ -269,18 +272,18 @@ def _round(name: str, args, settings: Settings) -> list:
     """The questions of one past round: a day on Polymarket, or a tournament in which this bot took part."""
     import requests
 
-    from forecast_bot import exam, polymarket, replay
+    from forecast_bot import exam, harness, polymarket, replay
     from forecast_bot.platform import Platform
 
     day = polymarket.day_of(name)
-    if name in (exam.STUDY, exam.CLOSED):
-        found = exam.questions(requests.Session(), name)[args.skip : args.skip + args.count]
+    if name in (exam.STUDY, exam.CLOSED):  # every version gets the questions that are fair to the newest one
+        found = exam.questions(requests.Session(), name, len(harness.versions()))[args.skip : args.skip + args.count]
     elif day:
         if day < args.closed_after:
             log.error("the models may know the answers: pick a day after %s", args.closed_after)
             return []
         if exam.is_closed(day):
-            log.error("%s belongs to the closed half of the exam: use --rounds closed, which shows no question", day)
+            log.error("%s shows questions of the closed half: use --rounds closed, which keeps only totals", day)
             return []
         found = polymarket.round_questions(requests.Session(), day, args.count, args.skip)
     else:
@@ -294,11 +297,14 @@ def _round(name: str, args, settings: Settings) -> list:
 
 
 def _replay(args, settings: Settings) -> int:
+    import requests
+
     from forecast_bot import exam, notes, replay
 
     rounds = [name.strip() for name in args.rounds.split(",") if name.strip()]
-    if exam.CLOSED in rounds and len(rounds) > 1:
-        log.error("the closed half takes a run of its own")
+    halves = [name for name in rounds if name in (exam.STUDY, exam.CLOSED)]
+    if halves and len(rounds) > 1:
+        log.error("each half of the exam takes a run of its own")
         return 2
     questions = []
     for name in rounds:
@@ -310,28 +316,61 @@ def _replay(args, settings: Settings) -> int:
     if not settings.gemini_api_key or not args.notes:
         log.error("a replay needs GEMINI_API_KEY and --notes")
         return 2
+    if not exam.has_news(requests.Session()):  # versions could not be compared: one would know less than the other
+        log.error("Google News refuses this machine. Start the replay again, and GitHub gives it another one.")
+        return 3
     claude = build_claude(settings) if args.with_claude else None
-    forecaster = build_forecaster(settings, claude, cache_dir=args.cache)
+    # In the exam the two small models each keep their job. A stand-in would turn the comparison into one of models.
+    steady = len(settings.models) == 2
+    forecaster = build_forecaster(settings, claude, cache_dir=args.cache, steady=steady)
     if claude:
         forecaster.claude_in_replays = True
         if args.cache:
             forecaster.claude = replay.KeptClaude(claude, args.cache / "claude.jsonl")
-    research = getattr(forecaster.loop.research, "inner", forecaster.loop.research)
-    has_news = getattr(research, "has_news", None)  # an older version of the bot does not have it
-    if has_news and not has_news(now()):  # half the news would be missing, and two versions could not be compared
-        log.error("Google News refuses this machine. Start the replay again, and GitHub gives it another one.")
-        return 3
     rows = replay.replay(questions, forecaster, settings, now, args.minutes)
     report = [*_report(forecaster), *(sorted(claude.guard.notes) if claude else [])]
     for line in report:
         log.info(line)
     if not rows:
         return 1
-    if exam.CLOSED in rounds:
-        rows = exam.blind(rows, settings.gemini_api_key)
+    if halves and args.cache:
+        team = {(True, False): exam.SMALL, (False, True): exam.REAL}.get((steady, bool(claude)), "")
+        report += _graded(args, halves[0], team, rows)
+    if exam.CLOSED in halves:
+        rows = [exam.totals(rows)]
     notes.seal([notes.about_run(report, claude, now()), *rows], args.notes)
-    log.info("%d of %d questions replayed; the scores are in the encrypted notes", len(rows), len(questions))
+    log.info("the scores are in the encrypted notes")
     return 0
+
+
+def _graded(args, half: str, team: str, rows: list[dict]) -> list[str]:
+    """Compare this run with the version it has to beat, and write a receipt that the harness can check."""
+    from forecast_bot import exam, harness
+
+    record, brain = exam.Record(args.cache / "points.jsonl"), harness.fingerprint()
+    line = next((line for line in harness.versions() if line["brain"] == brain), None)
+    # The small models take a whole half. The real team can't, because the owner's plan and the free quotas are small.
+    drawn = {number for numbers in exam.paper()[half].values() for number in numbers}
+    needed = exam.FEWEST if team == exam.REAL else 0.9 * len(drawn - exam.known(len(harness.versions())))
+    missing = "" if line else "this is no version on the list"
+    missing = missing or ("" if team else "this was neither the small nor the real team")
+    missing = missing or ("" if args.skip == 0 and len(rows) >= needed else "too few of the questions were answered")
+    if missing:
+        log.info("no verdict: %s", missing)
+        return [f"No verdict: {missing}."]
+    record.write(half, team, brain, rows)
+    verdict, said = exam.FIRST, ["The first version to take this part."]
+    if line["version"] > 1:
+        rival = harness.versions()[line["against"] - 1]
+        old = record.read(half, team, rival["brain"])
+        if old is None:
+            verdict, said = exam.UNCLEAR, [f"Version {rival['version']} has not taken this part yet."]
+        else:
+            gone = exam.known(line["version"])
+            verdict, said = exam.judge(old, [row for row in rows if row["question"] not in gone])
+    log.info("version %d, %s half, %s team: the verdict is %s", line["version"], half, team, verdict)
+    args.notes.with_suffix(".receipt").write_text(f"{half}-{team}-{brain}-{verdict}\n", encoding="utf-8")
+    return said
 
 
 def _draw(args, settings: Settings) -> int:
@@ -350,18 +389,13 @@ def _draw(args, settings: Settings) -> int:
 
 
 def _compare(args, settings: Settings) -> int:
-    from forecast_bot import notes, replay
+    from forecast_bot import exam, notes
 
     old, new = ([row for row in notes.unseal(file, args.key) if "run" not in row] for file in (args.old, args.new))
-    found = replay.compare(old, new, args.by)
-    if "gain" not in found:
-        print(f"{found['questions']} questions in both: too few to say anything.")
+    if any(row.get("blind") for row in (*old, *new)):
+        log.error("a run on the closed half keeps only totals, and its own verdict")
         return 1
-    print(
-        f"{found['questions']} questions in both: {found['old']:+.1f} before, {found['new']:+.1f} now.\n"
-        f"Difference {found['gain']:+.1f}, give or take {found['error']:.1f}: {found['verdict']}. "
-        f"It takes more than {replay.LUCK * found['error']:.1f} to count."
-    )
+    print("\n".join(exam.judge(old, new)[1]))
     return 0
 
 
@@ -375,7 +409,7 @@ def _harness(args, settings: Settings) -> int:
 
 
 def _notes(args, settings: Settings) -> int:
-    from forecast_bot import notes, replay
+    from forecast_bot import exam, harness, notes, replay
 
     everything = notes.unseal(args.file, args.key)
     for run in notes.runs(everything):
@@ -383,16 +417,22 @@ def _notes(args, settings: Settings) -> int:
         print("\n".join([f"Run of {run['at'][:16]}", *run["report"], f"Claude's meter: {meter or 'not read'}", ""]))
     rows = [row for row in everything if "run" not in row]
     if any(row.get("blind") for row in rows):
-        print("The closed half of the exam: only the totals can be read.")
-        print("\n".join(replay.summary(rows)))
+        print("The closed half of the exam. Only totals are kept:")
+        names = {"points": "the bot", "claude_points": "Claude alone", "crowd_points": "the market"}
+        for name, words in names.items():
+            if rows[0].get(name):
+                print(f"{words}: {rows[0][name][1]:+.1f} points a question over {rows[0][name][0]}")
         return 0
     closed = notes.closed_only(rows, now())
     if len(closed) < len(rows):
         print(f"{len(rows) - len(closed)} questions are still open, so their notes stay hidden.\n")
     marked = [row for row in closed if row.get("points") is not None]
     print("\n".join(replay.summary(marked)) if marked else f"{len(closed)} closed questions.")
-    for row in replay.worst(marked, args.worst) if marked else closed[: args.worst]:
+    shown = replay.worst(marked, args.worst) if marked else closed[: args.worst]
+    for row in shown:
         print("\n" + "=" * 100 + "\n" + notes.show(row))
+    if read := exam.mark_read([row["question"] for row in shown], len(harness.versions()) + 1):
+        print(f"\n{read} study questions are now marked as read: the next version is not judged by them.")
     return 0
 
 

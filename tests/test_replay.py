@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from forecast_bot import cli, notes, numeric, replay
+from forecast_bot import cli, exam, notes, numeric, replay
 from forecast_bot.config import Settings
 from forecast_bot.loop import FreeLoop
 from forecast_bot.pipeline import Forecaster
@@ -142,19 +142,22 @@ def test_the_command_writes_only_sealed_scores(tmp_path, monkeypatch, capfd, key
     asked.append(question(question_id=9, resolution="yes", close_time=datetime(2026, 9, 1, tzinfo=UTC)))
     monkeypatch.setattr(Platform, "resolved_questions", lambda self, name: asked)
     forecaster, _ = bot()
-    monkeypatch.setattr(cli, "build_forecaster", lambda settings, claude=None, cache_dir=None: forecaster)
+    monkeypatch.setattr(cli, "build_forecaster", lambda settings, claude=None, cache_dir=None, steady=False: forecaster)
     monkeypatch.setenv("GEMINI_API_KEY", "k")
     monkeypatch.setenv("WORKERS", "1")
     command = ["replay", "--rounds", "minibench-old", "--count", "2"]
     assert cli.main([*command, "--list"]) == 0
     assert cli.main(command) == 2  # without a place for the sealed notes nothing starts
     out = tmp_path / "scores.sealed"
-    forecaster.loop.research.news = False  # this machine gets no headlines, so its scores would mean little
+    monkeypatch.setattr(exam, "has_news", lambda session: False)  # without headlines the scores would mean little
     assert cli.main([*command, "--notes", str(out)]) == 3 and not out.exists()
-    forecaster.loop.research.news = True
+    monkeypatch.setattr(exam, "has_news", lambda session: True)
     assert cli.main([*command, "--notes", str(out)]) == 0
     said = "".join(capfd.readouterr())
-    assert "minibench-old: 2 questions, 0 with what others said" in said and "2 of 2 questions replayed" in said
+    assert (
+        "minibench-old: 2 questions, 0 with what others said" in said
+        and "the scores are in the encrypted notes" in said
+    )
     assert "SECRET" not in said and "points" not in said and "0.7" not in said
     assert b"SECRET" not in out.read_bytes()
     assert cli.main(["notes", str(out), "--key", str(key), "--worst", "1"]) == 0

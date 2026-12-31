@@ -5,7 +5,7 @@ import subprocess
 import pytest
 
 from forecast_bot import cli, harness
-from forecast_bot.harness import DROPPED, KEPT, TESTING
+from forecast_bot.harness import DROPPED, KEPT, REPAIR, TESTING
 
 BRAIN = "0123456789ab"
 PAGE = "Score: 1\nTesting now: x\nNext: y\nWaiting for you: z"
@@ -32,7 +32,7 @@ def project(tmp_path):
 
     def write(*lines):
         text = "".join(json.dumps(entry) + "\n" for entry in lines)
-        (tmp_path / "harness" / "experiments.jsonl").write_text(text)
+        (tmp_path / "harness" / "versions.jsonl").write_text(text)
         return tmp_path
 
     write(line(1, KEPT, brain=harness.fingerprint(tmp_path)))
@@ -57,20 +57,20 @@ def test_a_word_in_a_prompt_changes_the_brain_but_a_comment_does_not(project):
         ([line(1, KEPT), line(2, change="")], '"change" takes 1 to 160 characters'),
         ([line(1, KEPT), line(2, why="x" * 161)], '"why" takes 1 to 160 characters'),
         ([line(1, KEPT), line(2, "maybe")], "status or brain is missing"),
-        ([line(1, KEPT), line(2), line(3)], "version 2 is still being tested, so nothing new may start"),
+        ([line(1, KEPT), line(2), line(3)], "version 2 is still being tested, so only a repair may come in between"),
         ([line(1, KEPT), line(2, DROPPED), line(3, against=2)], "version 3 has to beat version 1"),
         ([line(1, KEPT), line(2, runs={"study-huge": 5})], "unknown runs study-huge"),
     ],
 )
 def test_the_list_of_versions_keeps_the_order_of_things(lines, said):
-    assert any(said in broken for broken in harness._ledger(lines))
+    assert any(said in broken for broken in harness._ledger(lines, harness.ROOT))
 
 
 def test_a_version_is_kept_only_after_the_whole_exam_and_a_check():
     first = line(1, KEPT, runs={"study-small": 1, "closed-small": 2})
     proof = {"study-small": 3, "closed-small": 4, "study-real": 5}
     good = line(2, KEPT, runs=proof, grounds="score", supervisor="go")
-    assert harness._ledger([first, good, line(3, against=2)]) == []
+    assert harness._ledger([first, good, line(3, against=2)], harness.ROOT) == []
     for change, said in (
         ({"runs": {"study-small": 3, "study-real": 5}}, "without a comparison on the closed half"),
         ({"runs": {"study-small": 3, "closed-small": 4}}, "only the small models took the exam"),
@@ -78,11 +78,66 @@ def test_a_version_is_kept_only_after_the_whole_exam_and_a_check():
         ({"grounds": "evidence"}, "evidence needs a source"),
         ({"supervisor": "stop"}, "without a go from the supervisor"),
     ):
-        (broken,) = harness._ledger([first, good | change])
+        (broken,) = harness._ledger([first, good | change], harness.ROOT)
         assert said in broken
-    assert harness._ledger([first | {"runs": {}}, good]) == [
+    assert harness._ledger([first | {"runs": {}}, good], harness.ROOT) == [
         "version 2 was kept without a comparison on the closed half"
     ]
+
+
+def test_a_repair_may_come_in_between_with_its_test_and_a_go(project):
+    root, _ = project
+    (root / "tests").mkdir()
+    (root / "tests" / "test_x.py").write_text("def test_the_crash_is_gone():\n    pass\n")
+    first, trial = line(1, KEPT), line(2)
+    good = line(3, REPAIR, test="test_the_crash_is_gone", supervisor="go")
+    assert harness._ledger([first, trial, good], root) == []
+    (missing,) = harness._ledger([first, trial, good | {"test": "test_nothing"}], root)
+    assert "without the test that failed before it" in missing
+    (unseen,) = harness._ledger([first, trial, good | {"supervisor": ""}], root)
+    assert "without a go" in unseen
+
+
+def test_a_run_is_believed_only_with_its_own_receipt(monkeypatch):
+    first = line(1, KEPT, runs={"closed-small": 1})
+    kept = line(2, KEPT, brain="b" * 12, runs={"closed-small": 2}, grounds="score")
+    signed = {1: ("closed-small", BRAIN, "first"), 2: ("closed-small", "b" * 12, "better")}
+    assert harness._signed([first, kept], signed) == []
+    for run, receipt, said in (
+        (2, ("study-small", "b" * 12, "better"), "run 2 is no closed-small run of this version"),
+        (2, ("closed-small", BRAIN, "better"), "run 2 is no closed-small run of this version"),
+        (2, ("closed-small", "b" * 12, "worse"), "says that it is worse"),
+        (2, ("closed-small", "b" * 12, "unclear"), "on the closed half says unclear"),
+    ):
+        (broken,) = harness._signed([first, kept], signed | {run: receipt})
+        assert said in broken
+    unclear = signed | {2: ("closed-small", "b" * 12, "unclear")}
+    assert harness._signed([first, kept | {"grounds": "evidence"}], unclear) == []  # it need not win, but not lose
+    assert "run 2 is no" in harness._signed([first, kept], {1: signed[1]})[0]
+    monkeypatch.setenv("CI", "true")
+    assert harness._signed([first, kept], None) == ["the runs can't be checked without the notes branch"]
+    monkeypatch.delenv("CI")
+    assert harness._signed([first, kept], None) == []
+
+
+def test_receipts_are_read_from_the_names_of_the_notes(project):
+    root, write = project
+
+    def git(*words):
+        command = ["git", "-c", "user.name=x", "-c", "user.email=x@example.com", *words]
+        subprocess.run(command, cwd=root, check=True, capture_output=True)
+
+    assert harness.receipts(root) is None
+    git("init", "-q", "-b", "notes")
+    (root / "2027-01-02-closed-real-0123456789ab-better-77.sealed").write_text("x")
+    (root / "2026-12-31-replay-53017377281.sealed").write_text("x")
+    git("add", "."), git("commit", "-qm", "x"), git("update-ref", "refs/remotes/origin/notes", "HEAD")
+    assert harness.receipts(root) == {77: ("closed-real", BRAIN, "better")}
+    # A new brain under the number of an old version shows up in the history of the list.
+    assert harness._unchanged(root) == []
+    write(line(1, KEPT, brain="c" * 12))
+    git("add", "."), git("commit", "-qm", "y")
+    assert harness._unchanged(root) == ["version 1 got another brain after it was written down"]
 
 
 def test_the_exam_has_no_question_twice_and_wears_out(project):
@@ -119,8 +174,8 @@ def test_the_state_is_worked_out_and_the_command_fails_when_a_rule_is_broken(pro
     assert harness.state(root) == [
         "Kept: version 1, one thing",
         "Being tested: version 3, one thing",
-        "Runs it still has to take: study-real, closed-small, closed-real",
-        "Exam: 2 questions to study, 1 closed; the closed half was used 0 times",
+        "  still to take: study-real, closed-small, closed-real",
+        "Exam: 2 questions to study, 0 of them read; 1 closed, used 0 times",
         "Dropped so far: 2",
     ]
     assert cli.main(["harness"]) == 0 and "Every rule holds." in capsys.readouterr().out

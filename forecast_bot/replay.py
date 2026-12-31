@@ -55,6 +55,11 @@ def points(question: Question, value) -> float:
     return 50.0 * math.log(masses[place] * (question.cdf_size - 1) / inside)
 
 
+def expected(value: float, market: float) -> float:
+    """The points to expect for a yes/no forecast if the market's price is the true chance. Luck hardly moves this."""
+    return 100.0 * (market * math.log(value / 0.5) + (1.0 - market) * math.log((1.0 - value) / 0.5))
+
+
 def crowd_value(question: Question):
     """What the crowd said, in the form of a forecast of this bot, or None."""
     said = question.crowd
@@ -86,6 +91,7 @@ def scored(question: Question, forecast: Forecast, settings: Settings) -> dict:
         "claude_points": worth(claude),
         "crowd": compact(question, crowd),
         "crowd_points": points(question, crowd) if crowd else None,
+        "expected": expected(forecast.value, crowd) if crowd and question.type == BINARY else None,
     }
 
 
@@ -146,30 +152,6 @@ def summary(rows: list[dict]) -> list[str]:
 def _mean(values: list[float]) -> str:
     error = f" (give or take {statistics.stdev(values) / math.sqrt(len(values)):.1f})" if len(values) > 1 else ""
     return f"{statistics.fmean(values):+.1f} points{error}"
-
-
-LUCK = 2.0  # a difference counts if it is more than so many times its own give or take
-
-
-def compare(old: list[dict], new: list[dict], name: str = "points") -> dict:
-    """Two versions on the questions that both of them answered, with a verdict by rule and not by feeling."""
-    before = {row["question"]: row[name] for row in old if row.get(name) is not None}
-    pairs = [
-        (before[row["question"]], row[name]) for row in new if row.get(name) is not None and row["question"] in before
-    ]
-    if len(pairs) < 2:
-        return {"questions": len(pairs), "verdict": "unclear"}
-    gains = [after - was for was, after in pairs]
-    gain, error = statistics.fmean(gains), statistics.stdev(gains) / math.sqrt(len(gains))
-    verdict = "better" if gain > LUCK * error else "worse" if gain < -LUCK * error else "unclear"
-    return {
-        "questions": len(pairs),
-        "old": statistics.fmean(was for was, _ in pairs),
-        "new": statistics.fmean(after for _, after in pairs),
-        "gain": gain,
-        "error": error,
-        "verdict": verdict,
-    }
 
 
 def worst(rows: list[dict], count: int) -> list[dict]:

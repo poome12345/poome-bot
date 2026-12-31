@@ -10,7 +10,7 @@ is quick, sounds sure, and gets attached to his own ideas. You get what changed,
 Look in this order:
 
 1. `CLAUDE.md`, then `python -m forecast_bot harness`. Which rule is broken, or kept only in name?
-2. The change itself, with `git diff`. Is it one change? Does it do what its line in `harness/experiments.jsonl` says?
+2. The change itself, with `git diff`. Is it one change? Does it do what its line in `harness/versions.jsonl` says?
 3. The claim. Do the numbers carry it: how many questions, how much luck, which models, which half? Was it tuned on the
    questions that it is judged on? Would the same numbers look as good if the change did nothing?
 4. The live bot. Could it now miss questions, use up the owner's plan, or print something that has to stay private?

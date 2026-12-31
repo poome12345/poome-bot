@@ -213,6 +213,28 @@ class GeminiPool:
         raise QuotaExhausted("no free model answered (" + ("; ".join(failures) or "none has quota left") + ")")
 
 
+class Steady(GeminiPool):
+    """One model that keeps its job. In the exam a stand-in would make two versions incomparable, so the bot waits."""
+
+    TURNS, PAUSE = 10, 60.0
+
+    def __init__(self, model, sleep=time.sleep) -> None:
+        super().__init__([model])
+        self.sleep = sleep
+
+    def complete(
+        self, prompt: str, temperature: float = 0.5, as_json: bool = False, skip: Collection[str] = ()
+    ) -> Reply:
+        for turn in range(1, self.TURNS + 1):
+            try:
+                return super().complete(prompt, temperature, as_json, skip)
+            except QuotaExhausted:
+                if turn == self.TURNS or not self.usable() or self.name in skip:
+                    raise
+                self.sleep(self.PAUSE)
+        raise AssertionError("unreachable")
+
+
 class CachingModel:
     """Wraps a pool for backtests and keeps every answer in a file, so that a repeated prompt is never sent twice.
 

@@ -81,7 +81,11 @@ case "${1:-}" in
     dir=$(mktemp -d)/notes
     branch=notes
     restore
-    cp "$2" "$dir/$(date -u +%Y-%m-%d)-$3-${GITHUB_RUN_ID:-0}.sealed"
+    # A run of the exam signs its notes with what it took and how it did (forecast_bot/exam.py).
+    receipt="${2%.sealed}.receipt"
+    kind=$3
+    if [ -s "$receipt" ]; then kind=$(tr -cd 'a-z0-9-' < "$receipt"); fi
+    cp "$2" "$dir/$(date -u +%Y-%m-%d)-$kind-${GITHUB_RUN_ID:-0}.sealed"
     push "Encrypted notes of a $3"
     ;;
   *)

@@ -176,8 +176,12 @@ def _built(market: dict, event: dict, moment: datetime, result: str, price: floa
         close_time=parse_time(market["endDate"]),
         resolution=result,
         tournament=f"polymarket-{moment:%Y-%m-%d}",
-        crowd=(1.0 - price, price),
+        crowd=(1.0 - price, price) if _traded(market) >= SMALLEST_VOLUME else None,  # a thin market is no yardstick
     )
+
+
+def _traded(market: dict) -> float:
+    return float(market.get("volumeNum") or market.get("volume") or 0)
 
 
 def _address(event: dict) -> str:
@@ -211,7 +215,7 @@ def _result(market: dict, moment: datetime, least: float = 0.0) -> str:
         start, due = parse_time(market.get("startDate")), parse_time(market.get("endDate"))
         ended = parse_time(re.sub(r"([+-]\d{2})$", r"\1:00", str(market.get("closedTime") or "")))
         prices = [float(price) for price in _list(market.get("outcomePrices"))]
-        volume = float(market.get("volumeNum") or market.get("volume") or 0)
+        volume = _traded(market)
     except (TypeError, ValueError):
         raise Unfit("unreadable") from None
     if _list(market.get("outcomes")) != ["Yes", "No"] or len(prices) != 2:

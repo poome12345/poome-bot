@@ -173,3 +173,29 @@ def test_the_report_says_what_a_run_took_from_each_quota():
     with pytest.raises(LlmError):
         slow.complete("q")
     assert slow.usage() == "flash answered 0 of 2 requests (1 x Timeout, 1 x HTTP 503)"
+
+
+def test_in_the_exam_a_model_keeps_its_job_and_waits_for_better_times():
+    from forecast_bot.llm import Reply, Steady
+
+    class Busy:
+        name, unusable, resting = "one", "", True
+
+        def __init__(self, failures):
+            self.left = failures
+
+        def complete(self, prompt, temperature=0.5, as_json=False):
+            self.left -= 1
+            if self.left >= 0:
+                raise LlmError("one: HTTP 503", 503)
+            return Reply("yes", "one")
+
+    waits = []
+    assert Steady(Busy(3), waits.append).complete("x").model == "one" and waits == [60.0] * 3
+    with pytest.raises(QuotaExhausted):
+        Steady(Busy(99), waits.append).complete("x")
+    assert len(waits) == 3 + Steady.TURNS - 1
+    spent = Busy(99)
+    spent.unusable = "no daily quota left"
+    with pytest.raises(QuotaExhausted):
+        Steady(spent, lambda seconds: 1 / 0).complete("x")

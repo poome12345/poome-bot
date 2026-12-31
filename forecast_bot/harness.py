@@ -4,8 +4,11 @@ A rule that is only written down gets forgotten. When something goes wrong, a ch
 anywhere. `python -m forecast_bot harness` says where the project stands and what is broken. The tests run the same
 checks on every push.
 
-`harness/experiments.jsonl` has one line for each way of thinking the bot has had: what changed, why, which version it
-has to beat, and which runs of the exam it took. It holds no score, because this repository is public.
+`harness/versions.jsonl` has one line for each way of thinking the bot has had: what changed, why, which version it has
+to beat, and which runs of the exam it took. It holds no score, because this repository is public.
+
+What a line says about a run is checked against the run's own receipt: the name of its notes on the `notes` branch,
+which the run wrote itself. Nothing that a person or an AI typed in is believed.
 """
 
 from __future__ import annotations
@@ -13,11 +16,13 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
 
 from forecast_bot.config import Settings
+from forecast_bot.exam import BETTER, CLOSED, READ, REAL, SMALL, STUDY, WORSE
 
 ROOT = Path(__file__).resolve().parents[1]
 # The files that decide what the bot thinks, and the settings that do.
@@ -25,10 +30,11 @@ BRAIN = (
     "prompts", "loop", "facts", "moves", "brief", "pipeline", "research", "websearch", "aggregate", "numeric",
     "extract",
 )  # fmt: skip
-HABITS = ("claude_model", "claude_effort", "binary_clamp", "binary_shrink", "mc_floor", "tail_widening")
+HABITS = ("models", "claude_model", "claude_effort", "binary_clamp", "binary_shrink", "mc_floor", "tail_widening")
 
-TESTING, KEPT, DROPPED = "testing", "kept", "dropped"
-RUNS = ("study-small", "study-real", "closed-small", "closed-real")  # half of the exam, and who took it
+TESTING, KEPT, DROPPED, REPAIR = "testing", "kept", "dropped", "repair"
+RUNS = tuple(f"{half}-{team}" for half in (STUDY, CLOSED) for team in (SMALL, REAL))
+RECEIPT = re.compile(r"\d{4}-\d\d-\d\d-(study|closed)-(small|real)-([0-9a-f]{12})-([a-z]+)-(\d+)\.sealed")
 GROUNDS = (
     "score",
     "bug",
@@ -73,57 +79,79 @@ def _bare(source: str) -> str:
     return ast.unparse(tree)
 
 
-def experiments(root: Path = ROOT) -> list[dict]:
-    lines = (root / "harness" / "experiments.jsonl").read_text(encoding="utf-8").splitlines()
+def versions(root: Path = ROOT) -> list[dict]:
+    lines = (root / "harness" / "versions.jsonl").read_text(encoding="utf-8").splitlines()
     return [json.loads(line) for line in lines if line.strip()]
+
+
+def _git(root: Path, *words: str) -> str | None:
+    done = subprocess.run(["git", *words], cwd=root, capture_output=True, text=True, check=False)
+    return None if done.returncode else done.stdout
+
+
+def receipts(root: Path = ROOT) -> dict[int, tuple[str, str, str]] | None:
+    """For each run of the exam: the part it took, the brain and the verdict. None if the notes branch is not here."""
+    listed = _git(root, "ls-tree", "--name-only", "origin/notes")
+    if listed is None:
+        return None
+    found = filter(None, map(RECEIPT.fullmatch, listed.splitlines()))
+    return {int(m[5]): (f"{m[1]}-{m[2]}", m[3], m[4]) for m in found}
 
 
 def problems(root: Path = ROOT, page: str | None = None) -> list[str]:
     """Every rule that is broken right now, in plain words."""
-    found = experiments(root)
-    broken = [*_ledger(found), *_exam(root, found), *_rule_book(root), *_private(root)]
+    found, signed = versions(root), receipts(root)
+    broken = [*_ledger(found, root), *_signed(found, signed), *_unchanged(root), *_exam(root, found)]
+    broken += [*_rule_book(root), *_private(root)]
     if found and found[-1]["brain"] != fingerprint(root):
         broken.append(
             f"the bot thinks differently than version {found[-1]['version']}. One change, one new line in "
-            f'harness/experiments.jsonl, with "brain": "{fingerprint(root)}"'
+            f'harness/versions.jsonl, with "brain": "{fingerprint(root)}"'
         )
     return broken + (_page(page) if page is not None else [])
 
 
-def _ledger(found: list[dict]) -> list[str]:
+def _ledger(found: list[dict], root: Path) -> list[str]:
     broken = []
     if [line.get("version") for line in found] != list(range(1, len(found) + 1)):
-        broken.append("the versions in harness/experiments.jsonl must count 1, 2, 3 ...")
-        return broken
+        return ["the versions in harness/versions.jsonl must count 1, 2, 3 ..."]
     kept = 1
     for line in found:
-        name = f"version {line['version']}"
+        name, status = f"version {line['version']}", line.get("status")
         for field in ("change", "why"):
             if not 0 < len(line.get(field) or "") <= LINE_CHARS:
                 broken.append(f'{name}: "{field}" takes 1 to {LINE_CHARS} characters')
-        if line.get("status") not in (TESTING, KEPT, DROPPED) or not re.fullmatch(
-            r"[0-9a-f]{12}", line.get("brain", "")
-        ):
+        if status not in (TESTING, KEPT, DROPPED, REPAIR) or not re.fullmatch(r"[0-9a-f]{12}", line.get("brain", "")):
             broken.append(f"{name}: status or brain is missing")
         if line["version"] > 1 and line.get("against") != kept:
             broken.append(f"{name} has to beat version {kept}, the last one that was kept")
-        if line.get("status") == TESTING and line is not found[-1]:
-            broken.append(f"{name} is still being tested, so nothing new may start")
+        if status == TESTING and any(later.get("status") != REPAIR for later in found[line["version"] :]):
+            broken.append(f"{name} is still being tested, so only a repair may come in between")
         if unknown := set(line.get("runs") or {}) - set(RUNS):
             broken.append(f"{name}: unknown runs {', '.join(sorted(unknown))}")
-        if line.get("status") == KEPT:
+        if status == REPAIR:
+            broken += _repaired(line, root)
+        if status == KEPT:
             broken += _earned(line, found) if line["version"] > 1 else []
             kept = line["version"]
     return broken
+
+
+def _repaired(line: dict, root: Path) -> list[str]:
+    """A plain mistake may be repaired at any time, with a test that failed before and the supervisor's go."""
+    name, test = f"version {line['version']}", str(line.get("test") or "")
+    tests = "".join(path.read_text(encoding="utf-8") for path in (root / "tests").glob("test_*.py"))
+    broken = [] if test and f"def {test}(" in tests else [f"{name} is a repair without the test that failed before it"]
+    return broken + ([] if line.get("supervisor") == "go" else [f"{name} is a repair without a go from the supervisor"])
 
 
 def _earned(line: dict, found: list[dict]) -> list[str]:
     """A version is kept only after it took the whole exam, the version before took the same one, and it was checked."""
     name, broken = f"version {line['version']}", []
     mine, before = (set(entry.get("runs") or {}) for entry in (line, found[line["against"] - 1]))
-    if not any(run.startswith("closed-") for run in mine & before):
+    if not any(run.startswith(CLOSED) for run in mine & before):
         broken.append(f"{name} was kept without a comparison on the closed half")
-    if not any(run.endswith("-real") for run in mine):
+    if not any(run.endswith(REAL) for run in mine):
         broken.append(f"{name} was kept, but only the small models took the exam")
     if line.get("grounds") not in GROUNDS or (line.get("grounds") == "evidence" and not line.get("source")):
         broken.append(f"{name}: say on what grounds it was kept ({', '.join(GROUNDS)}; evidence needs a source)")
@@ -132,9 +160,40 @@ def _earned(line: dict, found: list[dict]) -> list[str]:
     return broken
 
 
+def _signed(found: list[dict], signed: dict[int, tuple[str, str, str]] | None) -> list[str]:
+    """Every run on the list has a receipt that says the same, and the verdict on it allows what was decided."""
+    listed = [(line, part, run) for line in found for part, run in (line.get("runs") or {}).items()]
+    if signed is None:
+        return ["the runs can't be checked without the notes branch"] if listed and os.environ.get("CI") else []
+    broken = []
+    for line, part, run in listed:
+        name = f"version {line['version']}"
+        if signed.get(run, ("", "", ""))[:2] != (part, line["brain"]):
+            broken.append(f"{name}: run {run} is no {part} run of this version")
+            continue
+        verdict = signed[run][2]
+        if line["version"] == 1 or line.get("status") != KEPT:
+            continue
+        if verdict == WORSE:
+            broken.append(f"{name} was kept, but run {run} says that it is worse")
+        elif part.startswith(CLOSED) and line.get("grounds") == "score" and verdict != BETTER:
+            broken.append(f"{name} was kept for its score, but run {run} on the closed half says {verdict}")
+    return broken
+
+
+def _unchanged(root: Path) -> list[str]:
+    """A new way of thinking takes a new line. Nobody may slip it in under the number of an old one."""
+    brains: dict[int, set[str]] = {}
+    for text in (_git(root, "log", "-p", "--format=", "--", "harness/versions.jsonl") or "").splitlines():
+        if text.startswith("+{"):
+            line = json.loads(text[1:])
+            brains.setdefault(line["version"], set()).add(line["brain"])
+    return [f"version {n} got another brain after it was written down" for n, all_ in brains.items() if len(all_) > 1]
+
+
 def looks(found: list[dict]) -> int:
     """How often the closed half was used."""
-    return sum(run.startswith("closed-") for line in found for run in line.get("runs") or {})
+    return sum(run.startswith(CLOSED) for line in found for run in line.get("runs") or {})
 
 
 def _exam(root: Path, found: list[dict]) -> list[str]:
@@ -167,11 +226,8 @@ def _page(text: str) -> list[str]:
 
 def _private(root: Path) -> list[str]:
     """No address of a person in a public repository."""
-    listed = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True, check=False).stdout.split(
-        "\n"
-    )
     broken = []
-    for name in listed:
+    for name in (_git(root, "ls-files") or "").splitlines():
         path = root / name
         if path.suffix in (".py", ".md", ".yml", ".toml", ".json", ".jsonl", ".sh") and path.is_file():
             mails = [mail for mail in _MAIL.findall(path.read_text(encoding="utf-8")) if not _KNOWN_MAIL.search(mail)]
@@ -182,16 +238,19 @@ def _private(root: Path) -> list[str]:
 
 def state(root: Path = ROOT) -> list[str]:
     """Where the project stands, worked out from the files. It is the memory that never gets longer."""
-    found = experiments(root)
+    found, signed = versions(root), receipts(root)
     paper = json.loads((root / "harness" / "exam.json").read_text(encoding="utf-8"))
-    study, closed = (sum(map(len, paper[half].values())) for half in ("study", "closed"))
+    study, closed = (sum(map(len, paper[half].values())) for half in (STUDY, CLOSED))
     kept = next(line for line in reversed(found) if line["status"] == KEPT)
     lines = [f"Kept: version {kept['version']}, {kept['change']}"]
-    if found[-1]["status"] == TESTING:
-        lines.append(f"Being tested: version {found[-1]['version']}, {found[-1]['change']}")
-        waiting = [run for run in RUNS if run not in (found[-1].get("runs") or {})]
-        lines.append(f"Runs it still has to take: {', '.join(waiting) or 'none, so decide'}")
-    lines.append(f"Exam: {study} questions to study, {closed} closed; the closed half was used {looks(found)} times")
+    trial = next((line for line in found if line["status"] == TESTING), None)
+    if trial:
+        runs = trial.get("runs") or {}
+        lines.append(f"Being tested: version {trial['version']}, {trial['change']}")
+        lines += [f"  {part}: {signed[run][2]}" for part, run in runs.items() if signed and run in signed]
+        lines.append(f"  still to take: {', '.join(part for part in RUNS if part not in runs) or 'nothing, so decide'}")
+    read = sum(map(len, paper.get(READ, {}).values()))
+    lines.append(f"Exam: {study} questions to study, {read} of them read; {closed} closed, used {looks(found)} times")
     dropped = [str(line["version"]) for line in found if line["status"] == DROPPED]
     lines.append(f"Dropped so far: {', '.join(dropped) or 'none'}")
     return lines
