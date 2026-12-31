@@ -1,0 +1,29 @@
+[project]
+name = "forecast-bot"
+version = "0.1.0"
+description = "A Metaculus tournament bot that researches with free models and asks Claude for one careful judgment."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+# Enough to see whether a question is due, and for the plan test.
+dependencies = ["requests>=2.32"]
+
+[project.optional-dependencies]
+run = ["numpy>=2.0", "scipy>=1.12", "asknews>=0.11", "curl_cffi>=0.7"]
+dev = ["pytest>=8", "ruff>=0.6", "pyyaml>=6"]
+
+[tool.setuptools]
+packages = ["forecast_bot"]
+
+[tool.setuptools.package-data]
+forecast_bot = ["searxng_settings.yml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

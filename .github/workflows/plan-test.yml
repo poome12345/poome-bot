@@ -1,0 +1,71 @@
+# Measures what ten of the bot's questions cost on the owner's Claude plan. By hand only (SETUP.md).
+name: Plan test
+
+on:
+  workflow_dispatch:
+    inputs:
+      calls:
+        description: How many calls to make
+        default: "10"
+
+concurrency:
+  group: plan-test
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  test:
+    name: Ask Claude sample questions and read the meter
+    runs-on: ubuntu-24.04
+    environment:
+      name: bot
+      deployment: false
+    concurrency:
+      group: claude-plan # shared with the Forecast job
+      cancel-in-progress: false
+    timeout-minutes: 90
+    permissions:
+      contents: write # for the state branch only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install what the test needs
+        run: |
+          python -m pip install -q --disable-pip-version-check --require-hashes -r requirements-due.txt
+          npm ci --prefix claude-code --no-audit --no-fund --silent
+          echo "$PWD/claude-code/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Restore the bot's memory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/state.sh restore
+      - name: Mark the bot's memory as in use
+        id: begin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_DAILY_CALLS: ${{ vars.CLAUDE_DAILY_CALLS }}
+        run: bash scripts/state.sh begin
+      - name: Plan test
+        timeout-minutes: 60
+        env:
+          CALLS: ${{ inputs.calls }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_STATE_READY: ${{ steps.begin.outputs.ready }}
+          CLAUDE_LEVEL: ${{ vars.CLAUDE_LEVEL }}
+          CLAUDE_WEEK_STOP: ${{ vars.CLAUDE_WEEK_STOP }}
+          CLAUDE_SESSION_STOP: ${{ vars.CLAUDE_SESSION_STOP }}
+          CLAUDE_DAILY_CALLS: ${{ vars.CLAUDE_DAILY_CALLS }}
+          CLAUDE_WEEKLY_CALLS: ${{ vars.CLAUDE_WEEKLY_CALLS }}
+          CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
+          CLAUDE_EFFORT: ${{ vars.CLAUDE_EFFORT }}
+        run: python -m forecast_bot plan-test --calls "$CALLS"
+      - name: Save the bot's memory
+        if: always() && steps.begin.outcome == 'success'
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/state.sh save

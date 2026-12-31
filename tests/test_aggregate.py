@@ -1,0 +1,36 @@
+import pytest
+
+from forecast_bot import aggregate, numeric
+
+from .fakes import question
+
+
+def test_binary_mean_is_clamped():
+    assert aggregate.binary([0.99, 0.995, 1.0], (0.03, 0.97)) == 0.97
+    assert aggregate.binary([0.2, 0.4], (0.03, 0.97)) == pytest.approx(0.3)
+
+
+def test_binary_shrinks_toward_half_before_the_clamp():
+    assert aggregate.binary([0.9, 0.9], (0.03, 0.97), shrink=0.6) == pytest.approx(0.74)
+    assert aggregate.binary([0.1], (0.03, 0.97), shrink=0.0) == pytest.approx(0.5)
+    assert aggregate.binary([1.0], (0.03, 0.97), shrink=0.6) == pytest.approx(0.8)
+
+
+def test_multiple_choice_floor_and_sum():
+    result = aggregate.multiple_choice([{"A": 1.0, "B": 0.0}, {"A": 0.9, "B": 0.1}], floor=0.01)
+    assert sum(result.values()) == pytest.approx(1.0)
+    assert result["B"] > 0.04
+
+
+def test_every_option_keeps_at_least_the_floor_after_the_shares_are_made_to_sum_to_one():
+    shares = aggregate.multiple_choice([{"A": 0.98, "B": 0.015, "C": 0.005, "D": 0.0}], floor=0.01)
+    assert min(shares.values()) >= 0.01 - 1e-12 and sum(shares.values()) == pytest.approx(1.0)
+    crowd = aggregate.multiple_choice([{str(i): float(i == 0) for i in range(150)}], floor=0.01)
+    assert sum(crowd.values()) == pytest.approx(1.0) and min(crowd.values()) > 0.006
+
+
+def test_mean_of_valid_cdfs_is_valid():
+    q = question("numeric")
+    low = numeric.from_percentiles({2.5: 1, 50: 10, 97.5: 20}, q)
+    high = numeric.from_percentiles({2.5: 60, 50: 80, 97.5: 99}, q)
+    numeric.check(aggregate.continuous([low, high]), q)

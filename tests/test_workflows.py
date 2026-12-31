@@ -1,0 +1,220 @@
+"""The workflows: what they may do, and what their scripts do when GitHub answers in different ways."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+import yaml
+
+from forecast_bot.claude_plan import VERSION
+
+ROOT = Path(__file__).parent.parent
+FILES = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+TEXTS = {path.stem: path.read_text() for path in FILES}
+FLOWS = {name: yaml.safe_load(text) for name, text in TEXTS.items()}
+
+
+def steps(flow):
+    return [(job, step) for job in flow["jobs"].values() for step in job["steps"]]
+
+
+def triggers(flow):
+    return flow[True]  # YAML reads the word `on` as true
+
+
+def test_there_are_exactly_the_four_agreed_workflows():
+    assert set(FLOWS) == {"forecast", "watchdog", "plan-test", "ci"}
+    assert set(triggers(FLOWS["forecast"])) == {"workflow_dispatch"}
+    assert set(triggers(FLOWS["plan-test"])) == {"workflow_dispatch"}
+    assert set(triggers(FLOWS["watchdog"])) == {"schedule", "workflow_dispatch"}
+    assert set(triggers(FLOWS["ci"])) == {"push"}
+    assert not any("pull_request" in text for text in TEXTS.values())
+
+
+def test_rights_start_at_nothing_and_each_job_gets_the_least():
+    assert all(flow["permissions"] == {} for flow in FLOWS.values())
+    rights = {name: {job: body["permissions"] for job, body in flow["jobs"].items()} for name, flow in FLOWS.items()}
+    assert rights == {
+        "forecast": {"forecast": {"contents": "write"}, "next": {"actions": "write"}},
+        "watchdog": {"check": {"actions": "write"}},
+        "plan-test": {"test": {"contents": "write"}},
+        "ci": {"test": {"contents": "read"}},
+    }
+
+
+def test_actions_are_pinned_to_commits_and_packages_to_checksums():
+    for name, flow in FLOWS.items():
+        for _, step in steps(flow):
+            if "uses" in step:
+                assert re.fullmatch(r"actions/[a-z-]+@[0-9a-f]{40}", step["uses"]), (name, step["uses"])
+            for line in step.get("run", "").splitlines():
+                assert "pip install" not in line or "--require-hashes" in line, line
+                assert "npm" not in line or "npm ci" in line, line
+    pinned = json.loads((ROOT / "claude-code" / "package-lock.json").read_text())["packages"]
+    assert pinned["node_modules/@anthropic-ai/claude-code"]["version"] == VERSION
+    assert all("integrity" in package for path, package in pinned.items() if path)
+    for path in ROOT.glob("requirements*.txt"):
+        lines = path.read_text().splitlines()
+        assert sum("==" in line for line in lines) > 4 and any("--hash=sha256:" in line for line in lines), path
+
+
+def test_secrets_go_only_where_they_are_needed():
+    where = {}
+    for name, flow in FLOWS.items():
+        for job, step in steps(flow):
+            for value in (step.get("env") or {}).values():
+                for secret in re.findall(r"secrets\.(\w+)", str(value)):
+                    where.setdefault(secret, set()).add((name, step["name"]))
+                    assert job["environment"]["name"] == "bot"
+    assert where.pop("CLAUDE_CODE_OAUTH_TOKEN") == {("forecast", "Forecast"), ("plan-test", "Plan test")}
+    assert where.pop("METACULUS_TOKEN") == {("forecast", "Forecast"), ("forecast", "Count the questions that are due")}
+    assert all(places == {("forecast", "Forecast")} for places in where.values()) and len(where) == 5
+    for name, text in TEXTS.items():  # and never outside a step's own settings
+        assert text.count("secrets.") == sum(str(step.get("env")).count("secrets.") for _, step in steps(FLOWS[name]))
+
+
+def test_the_step_that_reads_web_pages_can_not_write_to_the_repository():
+    for name, flow in FLOWS.items():
+        for _, step in steps(flow):
+            if "forecast_bot run" in step.get("run", "") or "plan-test" in step.get("run", ""):
+                assert "GH_TOKEN" not in step["env"], name
+            if str(step.get("uses", "")).startswith("actions/checkout"):
+                assert step["with"]["persist-credentials"] is False
+
+
+def test_no_script_has_an_expression_inside_and_nothing_private_is_uploaded():
+    for text, flow in zip(TEXTS.values(), FLOWS.values(), strict=True):
+        assert not any("${{" in step.get("run", "") for _, step in steps(flow))
+        assert "upload-artifact" not in text and "--out" not in text and "set -x" not in text
+
+
+def test_the_state_is_saved_after_failures_and_claude_needs_a_confirmed_state():
+    named = {step.get("name"): step for _, step in steps(FLOWS["forecast"])}
+    save, run, begin = named["Save the bot's memory"], named["Forecast"], named["Mark the bot's memory as in use"]
+    assert save["if"].startswith("always()") and "continue-on-error" not in save
+    assert run["env"]["CLAUDE_STATE_READY"] == "${{ steps.begin.outputs.ready }}"
+    assert "steps.restore.outcome == 'success'" in begin["if"]
+    test = {step.get("name"): step for _, step in steps(FLOWS["plan-test"])}
+    assert test["Save the bot's memory"]["if"].startswith("always()")
+
+
+def test_nothing_is_installed_for_a_run_without_questions():
+    named = {step.get("name"): step for _, step in steps(FLOWS["forecast"])}
+    for name in ("Install what forecasting needs", "Install the pinned Claude Code", "Forecast"):
+        assert named[name]["if"] == "steps.due.outputs.any == 'true'"
+    light = (ROOT / "requirements-due.txt").read_text()
+    assert "numpy" not in light and "requests==" in light
+
+
+def test_the_chain_is_one_chain_and_survives_a_failed_run():
+    flow = FLOWS["forecast"]
+    assert flow["concurrency"] == {"group": "forecast", "cancel-in-progress": False}
+    follow = flow["jobs"]["next"]
+    assert follow["needs"] == "forecast" and follow["if"] == "${{ !cancelled() }}"
+    assert follow["environment"]["name"] == "chain-timer"
+    job = flow["jobs"]["forecast"]
+    assert job["concurrency"] == FLOWS["plan-test"]["jobs"]["test"]["concurrency"]
+    assert sum(step.get("timeout-minutes", 0) for step in job["steps"]) < job["timeout-minutes"]
+    assert triggers(FLOWS["watchdog"])["schedule"][0]["cron"] == "7,19,37,53 * * * *"
+
+
+# --- the scripts, with a stand-in for GitHub's own command
+
+
+GH = """#!{python}
+import json, os, pathlib, sys
+box = pathlib.Path({box!r})
+world = json.loads((box / "world.json").read_text())
+args = sys.argv[1:]
+with open(box / "calls", "a") as log:
+    log.write(" ".join(args) + "\\n")
+if world["down"] > 0:
+    world["down"] -= 1
+    (box / "world.json").write_text(json.dumps(world))
+    sys.exit("HTTP 502")
+path = next(a for a in args if a.startswith("repos/"))
+if path.endswith("/dispatches"):
+    sys.exit(0)
+if "/runs?" in path:
+    print(json.dumps(dict(workflow_runs=world["runs"])))
+elif "/actions/runs/" in path:
+    print(world["started"])
+else:
+    print(world["state"])
+"""
+
+
+@pytest.fixture
+def github(tmp_path):
+    """Runs the script of one step and returns its exit code, what it said, and how many runs it started."""
+    for name, text in (("gh", GH.format(python=sys.executable, box=str(tmp_path))), ("sleep", "#!/bin/sh\n")):
+        (tmp_path / name).write_text(text)
+        (tmp_path / name).chmod(0o755)
+
+    def play(flow, job, state="active", started=26, runs=(), down=0):
+        ago = lambda minutes: f"{datetime.now(UTC) - timedelta(minutes=minutes):%Y-%m-%dT%H:%M:%SZ}"  # noqa: E731
+        listed = [{"status": status, "run_started_at": ago(minutes)} for status, minutes in runs]
+        world = {"state": state, "started": ago(started), "runs": listed, "down": down}
+        (tmp_path / "world.json").write_text(json.dumps(world))
+        (tmp_path / "calls").write_text("")
+        (step,) = FLOWS[flow]["jobs"][job]["steps"]
+        env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "REPO": "o/r", "RUN": "5", "GH_TOKEN": "x"}
+        done = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True)
+        calls = (tmp_path / "calls").read_text().splitlines()
+        start = "api -X POST repos/o/r/actions/workflows/forecast.yml/dispatches -f ref=main"
+        return done.returncode, done.stdout + done.stderr, calls.count(start)
+
+    return play
+
+
+needs_tools = pytest.mark.skipif(shutil.which("jq") is None or shutil.which("bash") is None, reason="needs jq and bash")
+
+
+@needs_tools
+def test_the_chain_starts_the_next_run_once(github):
+    code, said, starts = github("forecast", "next")
+    assert (code, starts) == (0, 1) and "next run is started" in said
+
+
+@needs_tools
+def test_without_a_wait_timer_the_chain_stops_instead_of_racing(github):
+    code, said, starts = github("forecast", "next", started=3)
+    assert (code, starts) == (1, 0) and "no wait timer" in said
+
+
+@needs_tools
+def test_a_switched_off_bot_stays_off(github):
+    assert github("forecast", "next", state="disabled_manually")[::2] == (0, 0)
+    assert github("watchdog", "check", state="disabled_manually", runs=[("completed", 90)])[::2] == (0, 0)
+
+
+@needs_tools
+def test_the_chain_tries_again_when_github_is_down_for_a_moment(github):
+    code, _, starts = github("forecast", "next", down=2)
+    assert (code, starts) == (0, 1)
+    assert github("forecast", "next", down=99)[0] != 0
+
+
+@needs_tools
+@pytest.mark.parametrize(
+    ("runs", "starts"),
+    [
+        ([], 0),  # never started: that is up to the owner
+        ([("completed", 39)], 0),
+        ([("completed", 42)], 1),
+        ([("completed", 300), ("completed", 42)], 1),
+        ([("in_progress", 90)], 0),
+        ([("waiting", 50), ("completed", 80)], 0),
+        ([("queued", 0), ("completed", 80)], 0),
+        ([("pending", 70)], 0),
+    ],
+)
+def test_the_watchdog_restarts_a_broken_chain_and_leaves_a_working_one_alone(github, runs, starts):
+    code, _, started = github("watchdog", "check", runs=runs)
+    assert (code, started) == (0, starts)

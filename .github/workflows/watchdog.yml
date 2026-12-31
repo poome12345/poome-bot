@@ -1,0 +1,50 @@
+# The backup for the chain in forecast.yml: starts a Forecast run if none is active and the last one is old.
+# GitHub delivers only some of its scheduled runs, so this alone would not be enough.
+name: Watchdog
+
+on:
+  schedule:
+    - cron: "7,19,37,53 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: watchdog
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  check:
+    name: Restart the chain if it broke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Look at the last Forecast runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          forecast="repos/$REPO/actions/workflows/forecast.yml"
+          if [ "$(gh api "$forecast" --jq .state)" != "active" ]; then
+            echo "The Forecast workflow is switched off. Nothing to do."
+            exit 0
+          fi
+          runs=$(gh api "$forecast/runs?per_page=20")
+          if [ "$(jq '.workflow_runs | length' <<< "$runs")" -eq 0 ]; then
+            echo "Forecast has never run. Start it once by hand (SETUP.md)."
+            exit 0
+          fi
+          if [ "$(jq '[.workflow_runs[] | select(.status != "completed")] | length' <<< "$runs")" -gt 0 ]; then
+            echo "A Forecast run is active. Nothing to do."
+            exit 0
+          fi
+          last=$(jq -r '[.workflow_runs[].run_started_at] | max' <<< "$runs")
+          age=$(( ($(date -u +%s) - $(date -u -d "$last" +%s)) / 60 ))
+          if [ "$age" -le 40 ]; then
+            echo "The last Forecast run started $age minutes ago. Nothing to do."
+            exit 0
+          fi
+          gh api -X POST "$forecast/dispatches" -f ref=main
+          echo "The last Forecast run started $age minutes ago, so a new one is started."

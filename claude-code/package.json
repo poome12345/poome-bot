@@ -1,0 +1,8 @@
+{
+  "name": "claude-code-pin",
+  "private": true,
+  "description": "Pins the exact Claude Code the bot was tested with. The lock file holds its checksums.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.358"
+  }
+}
