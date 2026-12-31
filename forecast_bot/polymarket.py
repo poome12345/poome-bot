@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -23,7 +24,7 @@ from forecast_bot.questions import BINARY, Question, parse_time
 log = logging.getLogger(__name__)
 
 EVENTS = "https://gamma-api.polymarket.com/events"
-PRICES = "https://clob.polymarket.com/prices-history"
+PRICES = "https://data-api.polymarket.com/v2/prices-history"
 NAME = re.compile(r"polymarket-(\d{4}-\d{2}-\d{2})")
 PAGE = 100
 MOST_EVENTS = 2000  # for each subject; the service stops a little later by itself
@@ -37,6 +38,7 @@ SMALLEST_VOLUME = 10_000  # dollars; a thin market says little
 SETTLED = 0.99  # the final price of the answer that turned out right
 UNSURE = (0.04, 0.96)  # prices outside this leave nothing to forecast
 TRIES_PER_EVENT = 3
+OLDEST_PRICE = 3 * 86_400  # seconds; an older price says that nobody traded
 # Kinds of question that the bot tournaments don't ask, or that repeat every hour or day.
 LEFT_OUT = {
     "sports", "games", "esports", "soccer", "nba", "nfl", "mlb", "nhl", "tennis", "cricket", "mma", "golf", "chess",
@@ -162,16 +164,17 @@ def _result(market: dict, moment: datetime) -> str:
 
 
 def _price(session: requests.Session, token: str, moment: datetime) -> float | None:
-    """The last price of Yes before the moment. Of a closed question the service often keeps only two prices a day."""
-    end = int(moment.timestamp())
-    for hours, minutes in ((24, 60), (96, 720)):
-        params = {"market": token, "startTs": end - hours * 3600, "endTs": end, "fidelity": minutes}
-        response = session.get(PRICES, params=params, timeout=30)
-        history = (response.json() or {}).get("history") if response.status_code < 400 else None
-        before = [point for point in history or [] if point.get("t", end + 1) <= end]
-        if before:
-            return float(before[-1]["p"])
-    return None
+    """The last price of Yes at the moment."""
+    asked = int(moment.timestamp())
+    for wait in (0, 5):  # the service asks a busy client to come back
+        time.sleep(wait)
+        response = session.get(PRICES, params={"token_id": token, "as_of": asked}, timeout=30)
+        if response.status_code not in (429, 503):
+            break
+    points = (response.json() or {}).get("data") if response.status_code < 400 else None
+    if not points or not asked - OLDEST_PRICE <= points[-1]["timestamp"] <= asked:
+        return None
+    return float(points[-1]["price"])
 
 
 def _list(value: object) -> list:

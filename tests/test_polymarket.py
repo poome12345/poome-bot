@@ -27,10 +27,9 @@ def event(number, *markets, tags=("politics",)):
 def service(events, prices=None):
     def answer(method, url, kw):
         if url == polymarket.PRICES:
-            price = (prices or {}).get(kw["params"]["market"], 0.3)
-            late = {"t": int(MOMENT.timestamp()) + 60, "p": 0.99}
-            history = [{"t": int(MOMENT.timestamp()) - 600, "p": price}, late] if price is not None else []
-            return Response(body={"history": history})
+            price = (prices or {}).get(kw["params"]["token_id"], 0.3)
+            point = {"timestamp": int(MOMENT.timestamp()) - 600, "price": price, "resolution_seconds": 1800}
+            return Response(body={"data": [point] if price is not None else [], "pagination": {}})
         offset, subject = kw["params"]["offset"], kw["params"]["tag_slug"]
         listed = [e for e in events if any(tag["slug"] == subject for tag in e["tags"])]
         return Response(body=listed[offset : offset + polymarket.PAGE])
@@ -47,7 +46,7 @@ def test_a_round_is_a_day_and_its_questions_look_like_live_ones():
     window = session.calls[0][2]["params"]
     assert window["end_date_min"] == "2026-12-10T15:00:00Z" and window["end_date_max"] == "2026-12-26T15:00:00Z"
     prices = [call for call in session.calls if call[1] == polymarket.PRICES]
-    assert len(prices) == 1 and prices[0][2]["params"]["endTs"] == int(MOMENT.timestamp())
+    assert len(prices) == 1 and prices[0][2]["params"]["as_of"] == int(MOMENT.timestamp())
 
 
 @pytest.mark.parametrize(
@@ -74,12 +73,6 @@ def test_kinds_that_tournaments_do_not_ask_and_settled_prices_are_left_out():
     events = [event(1, market(11), tags=("culture", "sports")), event(2, market(21)), event(3, market(31))]
     found = polymarket.round_questions(service(events, {"y21": 0.99, "y31": None}), DAY, 5)
     assert found == []
-    coarse = service([event(3, market(31))])
-    fine = coarse.answer
-    coarse.answer = lambda m, u, kw: (
-        Response(body={"history": []}) if kw["params"].get("fidelity") == 60 else fine(m, u, kw)
-    )
-    assert polymarket.round_questions(coarse, DAY, 5)[0].crowd == (0.7, 0.3)
     two = [event(2, market(21), market(22), market(23))]
     (q,) = polymarket.round_questions(service(two, {"y21": 0.99, "y22": 0.98}), DAY, 5)
     assert q.question_id == 23
@@ -113,3 +106,19 @@ def test_a_round_that_the_models_may_remember_is_refused(monkeypatch, capfd):
     assert cli.main(["replay", "--rounds", "polymarket-2026-10-01", "--list"]) == 1
     assert "pick a day after 2026-11-01" in capfd.readouterr().err
     assert polymarket.day_of("polymarket-2026-12-08") == DAY and polymarket.day_of("minibench-2026-11-30") is None
+
+
+def test_a_price_must_be_from_before_the_moment_and_not_too_old(monkeypatch):
+    waits = []
+    monkeypatch.setattr(polymarket.time, "sleep", waits.append)
+    now = int(MOMENT.timestamp())
+    answers = {
+        "old": Response(body={"data": [{"timestamp": now - 4 * 86_400, "price": 0.4}]}),
+        "late": Response(body={"data": [{"timestamp": now + 60, "price": 0.4}]}),
+        "none": Response(404, body={"error": "x"}),
+        "good": Response(body={"data": [{"timestamp": now, "price": 0.4}]}),
+    }
+    session = Session(lambda m, u, kw: answers[kw["params"]["token_id"]])
+    assert [polymarket._price(session, name, MOMENT) for name in answers] == [None, None, None, 0.4]
+    busy = [Response(429, body={}), answers["good"]]
+    assert polymarket._price(Session(lambda m, u, kw: busy.pop(0)), "good", MOMENT) == 0.4 and waits[-1] == 5
