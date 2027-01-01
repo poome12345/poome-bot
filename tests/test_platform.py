@@ -27,7 +27,7 @@ def test_token_header_and_pagination_until_the_last_page():
 
 
 def bare(qid, **extra):
-    """A question as the list sends it unless it is told otherwise: without its rules."""
+    """A closed question as Metaculus sends it to a bot that did not forecast it: without its rules."""
     return {**binary_raw(qid, **extra), "description": None, "resolution_criteria": None, "fine_print": None}
 
 
