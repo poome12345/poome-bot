@@ -27,7 +27,7 @@ import numpy as np
 import requests
 
 from forecast_bot import numeric
-from forecast_bot.polymarket import LATEST, MOST_ALIKE, OPEN_BEFORE, SHARED_WORDS, SOONEST, UNSURE, words_of
+from forecast_bot.polymarket import LATEST, OPEN_BEFORE, SHARED_WORDS, SOONEST, UNSURE, words_of
 from forecast_bot.prompts import PERCENTILES
 from forecast_bot.questions import BINARY, MULTIPLE_CHOICE, NUMERIC, Question, parse_time
 
@@ -36,9 +36,9 @@ log = logging.getLogger(__name__)
 API = "https://external-api.kalshi.com/trade-api/v2"
 PAGE = "https://kalshi.com/events"
 TOPICS = {
-    "Economics": "economy", "Companies": "economy", "Politics": "politics", "Elections": "politics",
-    "World": "politics", "Science and Technology": "science", "Health": "science", "Entertainment": "culture",
-    "Social": "culture", "Climate and Weather": "weather", "Sports": "sports",
+    "Economics": "economy", "Companies": "economy", "Politics": "politics", "World": "politics",
+    "Science and Technology": "science", "Health": "science", "Entertainment": "culture", "Social": "culture",
+    "Climate and Weather": "weather", "Sports": "sports",
 }  # fmt: skip
 YES_NO, CHOICE, NUMBER = "yes/no", "choice", "number"
 BUSY = (429, 500, 502, 503, 504)
@@ -53,6 +53,7 @@ FEWEST_STEPS = 4  # prices at different sizes, before they say something about a
 MIDDLE = (0.35, 0.65)  # the steps must reach from below the first to above the second chance, or the middle is unknown
 MARGIN = 0.5  # the range of a number goes so much of the steps' width beyond them, on each side
 TRIES = 5  # markets of one event whose price is looked at
+MOST_ALIKE = 4  # questions about one thing, such as the prizes of one evening
 FROM_ONE_EVENT = {"weather": 3}  # questions; weather has few events, but each of them asks about many cities
 
 
@@ -78,14 +79,15 @@ def number(session: requests.Session, ticker: str, moment: datetime) -> Question
     return _steps(event, able, _prices(session, able, moment), moment)
 
 
-def draw(session: requests.Session, moment: datetime, sizes: dict[str, int]) -> dict[str, list[list[str]]]:
-    """For each kind the tickers of fitting questions, in a mixed order that nobody chose.
+def draw(session: requests.Session, moments: list[datetime], sizes: dict[str, int]) -> dict[str, list[list[str]]]:
+    """For each kind the day and the tickers of fitting questions, in a mixed order that nobody chose.
 
-    `sizes` says how many of each kind are wanted, for example {"yes/no, weather": 20}.
+    `sizes` says how many of each kind are wanted, for example {"yes/no, weather": 20}. An event is asked as it stood
+    at the latest of the moments at which it fits.
     """
     topics = {one["ticker"]: topic for name, topic in TOPICS.items() for one in _series(session, name)}
     listed: dict[str, list[str]] = {}
-    for event in _events(session, moment):
+    for event in _events(session, min(moments)):
         if topic := topics.get(event.get("series_ticker")):
             listed.setdefault(topic, []).append(event["event_ticker"])
     drawn: dict[str, list[list[str]]] = {kind: [] for kind in sizes}
@@ -97,7 +99,8 @@ def draw(session: requests.Session, moment: datetime, sizes: dict[str, int]) -> 
         for event, markets in _with_markets(session, sorted(set(tickers), key=_lot)):
             if all(len(found[form]) >= size for form, size in wanted.items()):
                 break
-            able = _open_then(markets, moment)
+            fits = ((moment, _open_then(markets, moment)) for moment in sorted(moments, reverse=True))
+            moment, able = next((pair for pair in fits if pair[1]), (moments[0], []))
             if not able or sum(_volume(one) for one in able) < SMALLEST_VOLUME:
                 why["hardly traded" if able else "not open then, or due at another time"] += 1
                 continue
@@ -107,13 +110,13 @@ def draw(session: requests.Session, moment: datetime, sizes: dict[str, int]) -> 
                 continue
             form, new = _fitting(session, event, able, moment, wanted, found, FROM_ONE_EVENT.get(topic, 1))
             if new:
-                found[form] += new
+                found[form] += [[f"{moment:%Y-%m-%d}", *tickers_of] for tickers_of in new]
                 seen.append(words)
             else:
                 why[form] += 1
-        for form, tickers_of in found.items():
+        for form, entries in found.items():
             if wanted[form]:
-                drawn[f"{form}, {topic}"] = tickers_of[: wanted[form]]
+                drawn[f"{form}, {topic}"] = entries[: wanted[form]]
         log.info(
             "%s: %d events listed, %s found; left out: %s", topic, len(tickers),
             {form: len(entries) for form, entries in found.items()}, dict(why),
@@ -344,7 +347,7 @@ def _steps(event: dict, able: list[dict], prices: dict[str, float], moment: date
             "This question resolves as the number itself. What counts is the same as in this rule about one size: "
             f"{_rules(sizes[0][1])}"
         ),
-        unit=_unit(sizes[0][1]),
+        unit=_unit(*sizes[0]),
         lower=low,
         upper=high,
         open_lower=low > 0 or first < 0,
@@ -369,9 +372,12 @@ def _figure(text) -> float | None:
         return None
 
 
-def _unit(market: dict) -> str:
-    """What the sizes are counted in, from a label such as "Above 3 inches" or "At least $64"."""
+def _unit(size: float, market: dict) -> str:
+    """What the sizes are counted in, from a label such as "Above 3 inches", "At least $64" or "Above 20K"."""
     label = _plain(market.get("yes_sub_title"))
+    shown = _figure((re.findall(r"-?\d[\d,]*\.?\d*", label) or [""])[0])
+    if shown is not None and abs(size) >= 900 * abs(shown):  # the size is written out: 20000 and not 20
+        label = re.sub(r"(?i)(?<=\d)\s*(k|m|b|t|thousand|million|billion|trillion)\b", "", label)
     rest = re.sub(r"(?i)\b(above|over|at least|more than|or more|or above)\b|[-+\d.,$%]", " ", label)
     return " ".join(filter(None, ("dollars" if "$" in label else "", "percent" if "%" in label else "", _plain(rest))))
 

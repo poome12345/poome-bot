@@ -106,7 +106,7 @@ def draw(session: requests.Session, days: list[date]) -> list[list[str]]:
                 continue
             if new and not soon and len(known) >= FEWEST:
                 found.setdefault((one.id, new[0]), day)
-    return sorted(([name, day.isoformat()] for (name, _), day in found.items()), key=lambda pair: series.lot(*pair))
+    return sorted(([day.isoformat(), name] for (name, _), day in found.items()), key=lambda pair: series.lot(*pair))
 
 
 def _news(known: list[tuple[date, float]], later: list[tuple[date, float]]) -> tuple[date, float] | None:

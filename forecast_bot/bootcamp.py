@@ -28,7 +28,6 @@ PAPER = Path(__file__).resolve().parents[1] / "harness" / "bootcamp.json"
 NAME = re.compile(r"bootcamp-(\d+)")
 ROUND = 10  # questions
 NIGHT = 9  # rounds
-DAY = date(2026, 11, 24)  # the newest day of the study half; later ones would show questions of the closed half
 NUMBERS = date(2026, 11, 3)  # a day whose numbers no test had asked before
 STATISTICS, PRICES = "number, statistics", "number, prices"
 # For each kind the rounds to draw, the never tested ones first. Yes/no has had 141 questions from Polymarket already,
@@ -82,23 +81,23 @@ def questions(
 
 
 def _question(session: requests.Session, kind: str, entry: list[str]) -> Question | None:
+    day, name, *market = entry
+    asked = date.fromisoformat(day)
     if kind == STATISTICS:
-        return figures.figure(session, entry[0], date.fromisoformat(entry[1]))
+        return figures.figure(session, name, asked)
     if kind == PRICES:
-        return series.one(session, entry[0], date.fromisoformat(entry[1]))
-    if kind.startswith(kalshi.CHOICE):
-        return kalshi.choice(session, entry[0], moment_of(DAY))
-    if kind.startswith(kalshi.NUMBER):
-        return kalshi.number(session, entry[0], moment_of(DAY))
-    return kalshi.yes_no(session, entry[0], entry[1], moment_of(DAY))
+        return series.one(session, name, asked)
+    if market:
+        return kalshi.yes_no(session, name, market[0], moment_of(asked))
+    return (kalshi.choice if kind.startswith(kalshi.CHOICE) else kalshi.number)(session, name, moment_of(asked))
 
 
 def draw(session: requests.Session, days: list[date]) -> dict[str, list[list[str]]]:
-    """The whole paper. `days` are for the statistics, which come out too seldom for a single one."""
+    """The whole paper, from these days."""
     sizes = {kind: ROUND * rounds for kind, rounds in ROUNDS.items()}
     of_market = {kind: size for kind, size in sizes.items() if kind not in (STATISTICS, PRICES)}
-    drawn = kalshi.draw(session, moment_of(DAY), of_market)
+    drawn = kalshi.draw(session, [moment_of(day) for day in days], of_market)
     drawn[STATISTICS] = figures.draw(session, days)
-    drawn[PRICES] = [[one.id, NUMBERS.isoformat()] for one in series.SERIES if not one.weekly]
-    drawn[PRICES].sort(key=lambda pair: series.lot(*pair))
+    prices = [[NUMBERS.isoformat(), one.id] for one in series.SERIES if not one.weekly]
+    drawn[PRICES] = sorted(prices, key=lambda pair: series.lot(*pair))
     return {kind: drawn[kind][: sizes[kind]] for kind in ROUNDS}

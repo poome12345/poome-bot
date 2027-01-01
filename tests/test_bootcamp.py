@@ -10,7 +10,7 @@ from forecast_bot.polymarket import moment_of
 
 from .fakes import Response, Session
 
-DAY = bootcamp.DAY
+DAY = date(2026, 11, 24)
 MOMENT = moment_of(DAY)
 
 
@@ -185,10 +185,32 @@ def test_a_draw_makes_numbers_of_rows_first_and_yes_no_of_the_rest():
         events.append(one | {"event_ticker": f"R-{n}", "series_ticker": "KXR", "title": name, "markets": markets})
     prices = {f"R-{n}-{k}": (chance, chance) for n in range(4) for k, chance in enumerate(RAIN, 1)}
     session = service(events, prices, topics={"KXR": "Health"})
-    drawn = kalshi.draw(session, MOMENT, {"number, science": 3, "yes/no, science": 3, "choice, science": 3})
+    sizes = {"number, science": 3, "yes/no, science": 3, "choice, science": 3}
+    drawn = kalshi.draw(session, [MOMENT, moment_of(date(2026, 11, 3))], sizes)
     assert [len(drawn[f"{form}, science"]) for form in ("number", "yes/no", "choice")] == [3, 1, 0]
-    asked = {ticker for found in drawn.values() for ticker, *_ in found}
-    assert asked == {"R-0", "R-1", "R-2", "R-3"}
+    asked = {(day, ticker) for found in drawn.values() for day, ticker, *_ in found}
+    assert asked == {("2026-11-24", f"R-{n}") for n in range(4)}
+
+
+def test_an_event_is_asked_as_it_stood_on_the_latest_day_on_which_it_fits():
+    dates = {"open_time": "2026-11-01T10:00:00Z", "close_time": "2026-11-20T10:00:00Z"}
+    dates |= {"expected_expiration_time": "2026-11-20T10:00:00Z", "volume_fp": "2000.00"}
+    early = event("X-1", market("X-1-A", **dates), series="KXX")
+    session = service([early | {"markets": []}], topics={"KXX": "World"}, archive={"X-1": early["markets"]})
+    days = [moment_of(date(2026, 11, day)) for day in (3, 10, 17, 24)]
+    assert kalshi.draw(session, days, {"yes/no, politics": 5}) == {"yes/no, politics": [["2026-11-17", "X-1", "X-1-A"]]}
+
+
+@pytest.mark.parametrize(
+    ("size", "label", "unit"),
+    [
+        (3.0, "Above 3 inches", "inches"), (64.0, "At least $64", "dollars"), (16.4, "Above 16.4%", "percent"),
+        (20000.0, "Above 20K", ""), (500.0, "Above 500T tokens", "T tokens"), (2.5, "At least 3 dates cancelled",
+        "dates cancelled"), (1.4e11, "Above $140 billion", "dollars"), (45.0, "Above 45", ""),
+    ],
+)  # fmt: skip
+def test_the_unit_comes_from_the_label_and_fits_the_size(size, label, unit):
+    assert kalshi._unit(size, {"yes_sub_title": label}) == unit
 
 
 def test_markets_that_moved_to_the_archive_are_still_found():
@@ -208,13 +230,14 @@ def test_a_draw_takes_each_event_once_by_lot_and_stops_when_it_has_enough():
     sizes = {"yes/no, weather": 20, "yes/no, politics": 20, "yes/no, sports": 10, "choice, politics": 10}
     settled = {"M-1-A": (0.99, 0.99), "M-1-B": (0.01, 0.01)}
     session = service(events, settled, topics=topics)
-    drawn = kalshi.draw(session, MOMENT, sizes)
+    drawn = kalshi.draw(session, [MOMENT], sizes)
     assert {kind: len(found) for kind, found in drawn.items()} == {
         "yes/no, weather": 20, "yes/no, politics": 4, "yes/no, sports": 0, "choice, politics": 0,
     }  # fmt: skip
-    assert len({ticker for ticker, _ in drawn["yes/no, weather"]}) == 7  # three from each event
+    assert {day for day, *_ in drawn["yes/no, weather"]} == {"2026-11-24"}
+    assert len({ticker for _, ticker, _ in drawn["yes/no, weather"]}) == 7  # three from each event
     assert len([call for call in session.calls if call[2]["params"].get("tickers")]) == 3  # not all of the weather
-    assert drawn == kalshi.draw(service(events[::-1], settled, topics=topics), MOMENT, sizes)
+    assert drawn == kalshi.draw(service(events[::-1], settled, topics=topics), [MOMENT], sizes)
 
 
 def test_the_service_is_asked_again_when_it_is_busy(monkeypatch):
@@ -256,8 +279,8 @@ def test_a_statistic_is_asked_as_it_stood_on_the_day():
 def test_each_value_is_asked_once_on_the_day_nearest_to_it_and_not_in_its_last_two_days():
     days = [date(2026, 11, day) for day in (3, 10, 17, 24)]
     drawn = figures.draw(archive(), days)
-    assert {day for _, day in drawn} == {"2026-11-24"} and len(drawn) == len(figures.FIGURES)
-    assert {day for _, day in figures.draw(archive(date(2026, 11, 25)), days)} == {"2026-11-17"}
+    assert {day for day, _ in drawn} == {"2026-11-24"} and len(drawn) == len(figures.FIGURES)
+    assert {day for day, _ in figures.draw(archive(date(2026, 11, 25)), days)} == {"2026-11-17"}
     assert figures.draw(archive(date(2026, 12, 20)), days) == []
     assert figures.figure(archive(date(2026, 12, 20)), "UNRATE", days[-1]) is None
 
