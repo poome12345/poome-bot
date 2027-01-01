@@ -192,13 +192,30 @@ def test_a_draw_makes_numbers_of_rows_first_and_yes_no_of_the_rest():
     assert asked == {("2026-11-24", f"R-{n}") for n in range(4)}
 
 
-def test_an_event_is_asked_as_it_stood_on_the_latest_day_on_which_it_fits():
-    dates = {"open_time": "2026-11-01T10:00:00Z", "close_time": "2026-11-20T10:00:00Z"}
+@pytest.mark.parametrize(("opened", "day"), [("2026-11-01", "2026-11-10"), ("2026-11-12", "2026-11-14")])
+def test_an_event_is_asked_about_ten_days_ahead_or_as_soon_as_it_was_open(opened, day):
+    dates = {"open_time": f"{opened}T20:00:00Z", "close_time": "2026-11-20T10:00:00Z"}
     dates |= {"expected_expiration_time": "2026-11-20T10:00:00Z", "volume_fp": "2000.00"}
     early = event("X-1", market("X-1-A", **dates), series="KXX")
     session = service([early | {"markets": []}], topics={"KXX": "World"}, archive={"X-1": early["markets"]})
-    days = [moment_of(date(2026, 11, day)) for day in (3, 10, 17, 24)]
-    assert kalshi.draw(session, days, {"yes/no, politics": 5}) == {"yes/no, politics": [["2026-11-17", "X-1", "X-1-A"]]}
+    days = [moment_of(date(2026, 11, number)) for number in range(3, 25)]
+    assert kalshi.draw(session, days, {"yes/no, politics": 5}) == {"yes/no, politics": [[day, "X-1", "X-1-A"]]}
+
+
+@pytest.mark.parametrize(
+    ("kind", "title", "answer"),
+    [
+        ("greater", "How many orders?", "4.0"),
+        ("greater_or_equal", "How many orders?", "3.0"),
+        ("greater", "Rate?", None),
+    ],
+)
+def test_a_count_follows_from_its_steps_when_the_service_gives_only_words(kind, title, answer):
+    found, prices = rain(kind=kind)
+    for n, one in enumerate(found["markets"], 1):
+        one["expiration_value"] = one["result"] = "yes" if n <= 3 else "no"
+    q = kalshi.number(service([found | {"title": title}], prices), "E-1", MOMENT)
+    assert (q and q.resolution) == answer
 
 
 @pytest.mark.parametrize(

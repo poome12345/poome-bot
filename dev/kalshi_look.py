@@ -13,7 +13,7 @@ from forecast_bot.polymarket import moment_of
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 topic, session, started = sys.argv[1], requests.Session(), time.time()
-DAYS = [date(2026, 11, d) for d in (3, 10, 17, 24)]
+DAYS = [date(2026, 11, d) for d in range(3, 25)]
 steps, options = kalshi._steps, kalshi._options
 
 
@@ -38,9 +38,9 @@ def show_options(event, able, prices, moment):
 
 kalshi._steps, kalshi._options = show_steps, show_options
 if topic == "statistics":
-    found = {bootcamp.STATISTICS: figures.draw(session, DAYS)}
+    found = {bootcamp.STATISTICS: figures.draw(session, [date(2026, 11, d) for d in (3, 10, 17, 24)])}
 else:
-    sizes = {kind: 10 * rounds for kind, rounds in bootcamp.ROUNDS.items() if kind.endswith(f", {topic}")}
+    sizes = {f"{form}, {topic}": 20 for form in ("number", "choice", "yes/no")}
     found = kalshi.draw(session, [moment_of(day) for day in DAYS], sizes)
 print("DRAWN", json.dumps(found))
 print({kind: len(entries) for kind, entries in found.items()}, round(time.time() - started), "seconds")
