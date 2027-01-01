@@ -49,37 +49,46 @@ jobs:
           gh api -X POST "$forecast/dispatches" -f ref=main
           echo "The last Forecast run started $age minutes ago, so a new one is started."
   bootcamp:
-    name: Start tonight's bootcamp
+    name: Start the next bootcamp
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: write
     steps:
-      - name: Start it once the free models have a new day, which is 08:00 UTC, and again if it failed
+      # A free model answers 500 requests a day. The one that reads needs about 3.3 for a question, the other one 1. So
+      # they take turns, and two bootcamps fit into a day, with room for a test by hand. The day starts at 08:00 UTC.
+      - name: Start the first one that is not done, two a day
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          case "${TODAY:=$(date -u +%F)}" in
-            2027-01-02) rounds=bootcamp-1 pass=1 ;;
-            2027-01-03) rounds=bootcamp-2 pass=1 ;;
-            2027-01-04) rounds=bootcamp-3 pass=1 ;;
-            2027-01-05) rounds=bootcamp-1 pass=2 ;; # everything a second time, to see how much the answers move
-            2027-01-06) rounds=bootcamp-2 pass=2 ;;
-            2027-01-07) rounds=bootcamp-3 pass=2 ;;
-            *) echo "No bootcamp today."; exit 0 ;;
-          esac
-          if [ "${HOUR:=$(date -u +%-H)}" -lt 8 ]; then
+          one=gemini-3.5-flash-lite,gemini-3.1-flash-lite
+          two=gemini-3.1-flash-lite,gemini-3.5-flash-lite
+          day=$(date -u -d "${NOW:-now} 8 hours ago" +%F)
+          if [[ "$day" < 2027-01-02 ]]; then
             echo "Too early."
             exit 0
           fi
           replay="repos/$REPO/actions/workflows/replay.yml"
-          runs=$(gh api "$replay/runs?per_page=50&created=>=${TODAY}T08:00:00Z")
-          good=$(jq '[.workflow_runs[] | select(.status != "completed" or .conclusion == "success")] | length' <<< "$runs")
-          if [ "$good" -gt 0 ] || [ "$(jq '.workflow_runs | length' <<< "$runs")" -ge 4 ]; then
-            echo "It was started, or failed too often."
+          runs=$(gh api "$replay/runs?per_page=100&created=>=2027-01-02T08:00:00Z" --jq .workflow_runs)
+          today=$(jq --arg since "${day}T08:00:00Z" '[.[] | select(.created_at >= $since)]' <<< "$runs")
+          done_today=$(jq '[.[] | select(.conclusion == "success" and (.display_title | startswith("bootcamp-"))
+            and (.display_title | contains("own") | not))] | length' <<< "$today")
+          if [ "$(jq '[.[] | select(.status != "completed")] | length' <<< "$runs")" -gt 0 ] ||
+            [ "$done_today" -ge 2 ] || [ "$(jq length <<< "$today")" -ge 8 ]; then
+            echo "One is running, or this day's requests are used."
             exit 0
           fi
-          gh api -X POST "$replay/dispatches" -f ref=main \
-            -f "inputs[rounds]=$rounds" -f "inputs[pass]=$pass" -f "inputs[count]=90"
-          echo "$rounds is started, pass $pass."
+          # The second time each question gets the other reader, which also shows how much the answers move.
+          for next in "bootcamp-1 1 $one" "bootcamp-2 1 $two" "bootcamp-3 1 $one" \
+            "bootcamp-1 2 $two" "bootcamp-2 2 $one" "bootcamp-3 2 $two"; do
+            read -r rounds pass models <<< "$next"
+            title="$rounds, pass $pass, at most 90, $models"
+            if jq -e --arg title "$title" 'any(.display_title == $title and .conclusion == "success")' <<< "$runs" > /dev/null
+            then continue; fi
+            gh api -X POST "$replay/dispatches" -f ref=main -f "inputs[rounds]=$rounds" -f "inputs[pass]=$pass" \
+              -f "inputs[models]=$models" -f "inputs[count]=90"
+            echo "Started: $title"
+            exit 0
+          done
+          echo "All bootcamps are done."

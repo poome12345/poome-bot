@@ -1,6 +1,7 @@
 # Forecasts closed questions of past rounds as if they were new, to see how good the bot is and whether a change helped.
 # By hand only. It posts nothing. The log says what happened; the scores are encrypted (forecast_bot/notes.py).
 name: Replay
+run-name: ${{ inputs.rounds }}, pass ${{ inputs.pass }}, at most ${{ inputs.count }}, ${{ inputs.models }}${{ inputs.list_only && ', list only' || '' }}
 
 on:
   workflow_dispatch:

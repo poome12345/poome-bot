@@ -135,7 +135,7 @@ yardstick is plain statistics, the last value moved as far as it usually moves. 
 The **bootcamps** show where the bot is weak. `harness/bootcamp.json` holds 27 rounds of ten questions, each round of one
 kind: yes/no, multiple choice or numbers, about the economy, politics, science, culture, weather or sports. They come from
 Kalshi, a public market, and from ALFRED, which knows every official statistic as it stood on a past day. `bootcamp-1` to
-`bootcamp-3` take nine rounds each. In the first week of January 2027 the watchdog starts one every night. They are for
+`bootcamp-3` take nine rounds each. From January 2, 2027 the watchdog starts two a day, until each was taken twice. They are for
 learning only: whether a change counts is still up to the exam, and none of their questions is in it.
 
 How a whole round goes, in every type, only shows in the **rehearsal**: tick `dry_run`, and the bot meets the open questions of the practice area,

@@ -175,7 +175,7 @@ path = next(a for a in args if a.startswith("repos/"))
 if path.endswith("/dispatches"):
     sys.exit(0)
 if "/runs?" in path:
-    print(json.dumps(dict(workflow_runs=world["runs"])))
+    print(json.dumps(world["runs"] if "--jq" in args else dict(workflow_runs=world["runs"])))
 elif "/actions/runs/" in path:
     print(world["started"])
 else:
@@ -192,7 +192,7 @@ def github(tmp_path):
 
     def play(flow, job, state="active", started=26, runs=(), down=0, start=None, **settings):
         ago = lambda minutes: f"{datetime.now(UTC) - timedelta(minutes=minutes):%Y-%m-%dT%H:%M:%SZ}"  # noqa: E731
-        listed = [{"status": run[0], "run_started_at": ago(run[1]), "conclusion": (*run, None)[2]} for run in runs]
+        listed = [run if isinstance(run, dict) else {"status": run[0], "run_started_at": ago(run[1])} for run in runs]
         world = {"state": state, "started": ago(started), "runs": listed, "down": down}
         (tmp_path / "world.json").write_text(json.dumps(world))
         (tmp_path / "calls").write_text("")
@@ -260,19 +260,44 @@ def test_the_watchdog_restarts_a_broken_chain_and_leaves_a_working_one_alone(git
     assert (code, started) == (0, starts)
 
 
+def test_a_bootcamp_is_known_by_the_name_of_its_run():
+    assert FLOWS["replay"]["run-name"].startswith(
+        "${{ inputs.rounds }}, pass ${{ inputs.pass }}, at most ${{ inputs.count }}, ${{ inputs.models }}"
+    )
+
+
 @needs_tools
-def test_a_bootcamp_starts_once_a_night_and_again_only_if_it_failed(github):
-    start = (
-        "api -X POST repos/o/r/actions/workflows/replay.yml/dispatches -f ref=main "
-        "-f inputs[rounds]=bootcamp-{} -f inputs[pass]={} -f inputs[count]=90"
-    )
-    night = lambda day, hour="8", runs=(), rounds=1, turn=1: github(  # noqa: E731
-        "watchdog", "bootcamp", runs=runs, start=start.format(rounds, turn), TODAY=day, HOUR=hour
-    )
-    assert night("2027-01-02")[::2] == night("2027-01-03", rounds=2)[::2] == (0, 1)
-    assert night("2027-01-05", turn=2)[::2] == (0, 1)
-    assert night("2027-01-02", hour="7")[::2] == night("2027-01-08")[::2] == night("2027-01-01")[::2] == (0, 0)
-    assert night("2027-01-02", runs=[("in_progress", 9)])[::2] == (0, 0)
-    assert night("2027-01-02", runs=[("completed", 90, "success")])[::2] == (0, 0)
-    assert night("2027-01-02", runs=[("completed", 20, "failure")])[::2] == (0, 1)
-    assert night("2027-01-02", runs=[("completed", 20, "failure")] * 4)[::2] == (0, 0)
+def test_two_bootcamps_start_a_day_one_after_the_other_until_all_are_done(github):
+    lite = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    plan = [
+        (f"bootcamp-{(at % 3) + 1}", 1 + at // 3, ",".join(lite if at % 2 == 0 else lite[::-1])) for at in range(6)
+    ]  # fmt: skip
+
+    def run(at, when, conclusion="success", status="completed"):
+        rounds, turn, models = plan[at]
+        title = f"{rounds}, pass {turn}, at most 90, {models}"
+        return {"display_title": title, "created_at": when, "status": status, "conclusion": conclusion}
+
+    def starts(now, *runs):
+        said = {}
+        for at, (rounds, turn, models) in enumerate(plan):
+            start = (
+                f"api -X POST repos/o/r/actions/workflows/replay.yml/dispatches -f ref=main -f inputs[rounds]={rounds} "
+                f"-f inputs[pass]={turn} -f inputs[models]={models} -f inputs[count]=90"
+            )
+            code, _, said[at] = github("watchdog", "bootcamp", runs=runs, start=start, NOW=now)
+            assert code == 0
+        return [at for at, count in said.items() if count]
+
+    first, second = "2027-01-02T08:07:00Z", "2027-01-02T09:37:00Z"
+    assert starts("2027-01-02 07:50 UTC") == [] and starts("2027-01-02 08:07 UTC") == [0]
+    assert starts("2027-01-02 08:37 UTC", run(0, first, None, "in_progress")) == []
+    assert starts("2027-01-02 09:37 UTC", run(0, first)) == [1]
+    assert starts("2027-01-02 09:37 UTC", run(0, first, "failure")) == [0]
+    assert starts("2027-01-02 12:00 UTC", run(0, first), run(1, second)) == []  # this day's requests are used
+    assert starts("2027-01-03 07:50 UTC", run(0, first), run(1, second)) == []  # still the same day for the free models
+    assert starts("2027-01-03 08:10 UTC", run(0, first), run(1, second)) == [2]
+    by_hand = {**run(0, second), "display_title": "bootcamp-1, pass 1, at most 30, own"}
+    assert starts("2027-01-02 17:00 UTC", run(0, first), by_hand) == [1]  # a test by hand is no bootcamp
+    assert starts("2027-01-06 08:10 UTC", *(run(at, first) for at in range(6))) == []
+    assert starts("2027-01-03 08:10 UTC", *(run(0, "2027-01-03T08:01:00Z", "failure") for _ in range(8))) == []
