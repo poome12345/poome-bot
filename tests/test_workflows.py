@@ -113,6 +113,8 @@ def test_a_replay_never_runs_next_to_a_forecast_and_asks_claude_only_when_told_t
     script = named["Replay"]["run"]
     assert script.count("forecast_bot run") == script.count("python -m forecast_bot run --dry-run") == 1
     assert 'if [ "$ASK_CLAUDE" != "true" ]; then export CLAUDE_LEVEL=0; fi' in script.split("forecast_bot run")[0]
+    before, after = script.split("unset ASKNEWS_CLIENT_ID ASKNEWS_SECRET")  # its credits belong to the real rounds
+    assert "forecast_bot run --dry-run" in before and "forecast_bot replay" in after and "forecast_bot draw" in after
 
 
 def test_a_rehearsal_has_the_settings_of_the_live_bot_and_a_firm_number_of_questions():

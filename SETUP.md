@@ -41,7 +41,7 @@ In the environment `bot`, click **Add environment secret** for each one. The nam
 | `GEMINI_API_KEY` | yes | [aistudio.google.com/apikey](https://aistudio.google.com/apikey). Use a project without billing, so it can never cost money. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | for Claude | On your own computer, with [Claude Code](https://code.claude.com/docs) installed, run `claude setup-token` and sign in. Copy the token it shows. It works like a password for your plan. |
 | `KEENABLE_API_KEY` | recommended | A free key from [Keenable](https://docs.keenable.ai). Without one, the bot shares a limit with everyone on the same address. |
-| `ASKNEWS_CLIENT_ID`, `ASKNEWS_SECRET` | if you get them | See the [Metaculus resources page](https://www.metaculus.com/notebooks/38928/ai-benchmark-resources/) for how tournament bots apply. |
+| `ASKNEWS_CLIENT_ID`, `ASKNEWS_SECRET` | if you get them | See the [Metaculus resources page](https://www.metaculus.com/notebooks/38928/ai-benchmark-resources/) for how tournament bots apply. Then [my.asknews.app](https://my.asknews.app) > Settings > API Credentials: OAuth2 client credentials with the scope `news`, not an API key. |
 | `FRED_API_KEY` | optional | [fred.stlouisfed.org/docs/api/api_key.html](https://fred.stlouisfed.org/docs/api/api_key.html), free. |
 
 In your Claude account settings, look for paid usage credits (also called extra usage) and leave them **off**. Then

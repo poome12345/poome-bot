@@ -138,6 +138,7 @@ jobs:
             python -m forecast_bot run --dry-run --sample "$COUNT" --limit "$COUNT" --skip "$SKIP" --notes scores.sealed
             exit
           fi
+          unset ASKNEWS_CLIENT_ID ASKNEWS_SECRET # a test of 100 questions would use up a month's credits
           if [ -n "$DRAW" ]; then
             python -m forecast_bot draw --half "$ROUNDS" --days "$DRAW"
             exit
