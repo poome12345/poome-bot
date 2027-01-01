@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import io
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
@@ -28,6 +29,7 @@ VALUES = "https://alfred.stlouisfed.org/graph/alfredgraph.csv"  # needs no key
 HISTORY = timedelta(days=3700)
 PAST = {False: 36, True: 104}  # how many past values the yardstick uses: three years of months, two of weeks
 FEWEST = 30
+AT_ONCE = 8  # requests
 CHANGES = {
     "chg": "the change from the month before",
     "pch": "the change from the month before, in percent and not rounded",
@@ -94,19 +96,25 @@ def figure(session: requests.Session, name: str, day: date) -> Question | None:
 
 def draw(session: requests.Session, days: list[date]) -> list[list[str]]:
     """Every statistic that came out two to eighteen days after one of these days, each value once, in a mixed order."""
-    found = {}
-    for day in sorted(days, reverse=True):  # so that the day nearest to the news asks for it
-        for one in FIGURES:
-            try:
-                known = _vintage(session, one, day)
-                soon = _news(known, _vintage(session, one, day + SOONEST))
-                new = _news(known, _vintage(session, one, day + LATEST))
-            except (requests.RequestException, ValueError) as error:
-                log.warning("%s on %s: %s", one.id, day, type(error).__name__)
-                continue
-            if new and not soon and len(known) >= FEWEST:
-                found.setdefault((one.id, new[0]), day)
-    return sorted(([day.isoformat(), name] for (name, _), day in found.items()), key=lambda pair: series.lot(*pair))
+    with ThreadPoolExecutor(AT_ONCE) as pool:  # the archive takes its time for each answer
+        found = [entry for entries in pool.map(lambda one: _due(session, one, days), FIGURES) for entry in entries]
+    return sorted(found, key=lambda entry: series.lot(*entry))
+
+
+def _due(session: requests.Session, one: Figure, days: list[date]) -> list[list[str]]:
+    """The days on which a statistic can be asked: for each of its values the one nearest to it."""
+    asked = {}
+    for day in sorted(days, reverse=True):
+        try:
+            known = _vintage(session, one, day)
+            soon = _news(known, _vintage(session, one, day + SOONEST))
+            new = _news(known, _vintage(session, one, day + LATEST))
+        except (requests.RequestException, ValueError) as error:
+            log.warning("%s on %s: %s", one.id, day, type(error).__name__)
+            continue
+        if new and not soon and len(known) >= FEWEST:
+            asked.setdefault(new[0], day)
+    return [[day.isoformat(), one.id] for day in asked.values()]
 
 
 def _news(known: list[tuple[date, float]], later: list[tuple[date, float]]) -> tuple[date, float] | None:
