@@ -148,10 +148,14 @@ def _events(session: requests.Session, moment: datetime) -> Iterator[dict]:
 
 
 def _with_markets(session: requests.Session, tickers: list[str]) -> Iterator[tuple[dict, list[dict]]]:
+    """These events in this order, each with its markets."""
     for start in range(0, len(tickers), AT_ONCE):
-        part = ",".join(tickers[start : start + AT_ONCE])
-        for event in _get(session, "/events", tickers=part, with_nested_markets="true", limit=200).get("events") or []:
-            yield event, event.get("markets") or _archived(session, event["event_ticker"])
+        part = tickers[start : start + AT_ONCE]
+        page = _get(session, "/events", tickers=",".join(part), with_nested_markets="true", limit=200)
+        found = {event["event_ticker"]: event for event in page.get("events") or []}
+        for ticker in part:
+            if event := found.get(ticker):
+                yield event, event.get("markets") or _archived(session, ticker)
 
 
 def _event(session: requests.Session, ticker: str) -> tuple[dict, list[dict]]:

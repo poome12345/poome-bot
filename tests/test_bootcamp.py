@@ -146,7 +146,7 @@ def test_a_draw_takes_each_event_once_by_lot_and_stops_when_it_has_enough():
     events += [event("N-1", market("N-1-A"), series="KXN"), event("S-1", market("S-1-A"), series="KXS")]
     topics = {"KXW": "Climate and Weather", "KXM": "Politics", "KXN": "Crypto", "KXS": "Sports"}
     for n, one in enumerate(events):
-        one["title"] = f"Story {'abcdefghij'[n % 10] * 5} {'klmnopqrst'[n // 10 % 10] * 5} {'uvw'[n // 100] * 5}"
+        one["title"] = f"{'abcdefghij'[n % 10] * 5} {'klmnopqrst'[n // 10 % 10] * 5} {'uvw'[n // 100] * 5}"
     sizes = {"yes/no, weather": 20, "yes/no, politics": 20, "yes/no, sports": 10, "choice, politics": 10}
     settled = {"M-1-A": (0.99, 0.99), "M-1-B": (0.01, 0.01)}
     session = service(events, settled, topics=topics)
