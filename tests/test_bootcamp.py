@@ -30,8 +30,8 @@ def event(ticker, *markets, series="KXA", **changes):
     }  # fmt: skip
 
 
-def candle(bid, ask, hours=1):
-    sides = {"yes_bid": {"close_dollars": f"{bid:.4f}"}, "yes_ask": {"close_dollars": f"{ask:.4f}"}}
+def candle(bid, ask, hours=1, name="close_dollars"):
+    sides = {"yes_bid": {name: f"{bid:.4f}"}, "yes_ask": {name: f"{ask:.4f}"}}
     return {"end_period_ts": int((MOMENT - timedelta(hours=hours)).timestamp()), **sides}
 
 
@@ -39,9 +39,9 @@ def service(events, prices=None, archive=None, topics=None):
     """Kalshi, with a price of 30 cents for every market unless `prices` says otherwise."""
     prices, archive = prices or {}, archive or {}
 
-    def hours(ticker):
+    def hours(ticker, name="close_dollars"):
         bid, ask = prices.get(ticker, (0.29, 0.31))
-        return [candle(0.9, 0.9, hours=30), candle(bid, ask)] if bid is not None else []
+        return [candle(0.9, 0.9, 30, name), candle(bid, ask, name=name)] if bid is not None else []
 
     def answer(method, url, kw):
         path, params = url.removeprefix(kalshi.API), kw["params"]
@@ -54,7 +54,7 @@ def service(events, prices=None, archive=None, topics=None):
             asked = params["market_tickers"].split(",")
             return Response(body={"markets": [{"market_ticker": t, "candlesticks": hours(t)} for t in asked]})
         if path.endswith("/candlesticks"):
-            return Response(body={"candlesticks": hours(path.split("/")[3])})
+            return Response(body={"candlesticks": hours(path.split("/")[3], "close")})  # another name in the archive
         if path == "/events":
             wanted = params["tickers"].split(",") if params.get("tickers") else None
             return Response(body={"events": [e for e in events if wanted is None or e["event_ticker"] in wanted]})

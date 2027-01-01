@@ -245,8 +245,11 @@ def _middle(hours: list[dict]) -> float | None:
     if not hours:
         return None
     newest = max(hours, key=lambda hour: hour["end_period_ts"])
-    try:
-        bid, ask = (float(newest[side]["close_dollars"]) for side in ("yes_bid", "yes_ask"))
+    try:  # the archive has another name for the same thing
+        bid, ask = (
+            float(newest[side]["close" if "close" in newest[side] else "close_dollars"])
+            for side in ("yes_bid", "yes_ask")
+        )
     except (KeyError, TypeError, ValueError):
         return None
     return (bid + ask) / 2 if 0 <= bid <= ask and ask - bid <= WIDEST else None
