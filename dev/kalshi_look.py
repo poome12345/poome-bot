@@ -2,11 +2,11 @@
 import json
 import logging
 import time
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 
 import requests
 
-from forecast_bot import bootcamp, figures, kalshi, series
+from forecast_bot import bootcamp, figures, kalshi
 from forecast_bot.polymarket import moment_of
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")

@@ -3,8 +3,8 @@
 ALFRED, the archive of the St. Louis Fed, tells every figure as it stood on any past day. So a question shows exactly
 what was known then, before later corrections, and the answer is the figure as it was first published.
 
-The yardstick is plain statistics again. A level moves from its last value as it usually does. A change, like new jobs in
-a month, jumps around, so there the yardstick is the spread of the last years.
+The yardstick is plain statistics again. A level moves from its last value as it usually does. A change, like the new
+jobs of a month, jumps around, so there the yardstick is the spread of the last years.
 """
 
 from __future__ import annotations
