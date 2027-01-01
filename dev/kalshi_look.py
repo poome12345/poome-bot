@@ -1,46 +1,20 @@
-"""Draw one topic of the bootcamps and show how each event was read."""
-
-import json
-import logging
-import sys
 import time
-from datetime import date
+from datetime import UTC, datetime
 
 import requests
 
-from forecast_bot import bootcamp, figures, kalshi, numeric
-from forecast_bot.polymarket import moment_of
+from forecast_bot import kalshi
 
-logging.basicConfig(level=logging.INFO, format="%(message)s")
-topic, session, started = sys.argv[1], requests.Session(), time.time()
-DAYS = [date(2026, 11, d) for d in (3, 10, 17, 24)]
-steps, options = kalshi._steps, kalshi._options
-
-
-def show_steps(event, able, prices, moment):
-    q, sizes = steps(event, able, prices, moment), kalshi._sizes(able)
-    one = sizes[0][1]
-    middle = q and round(numeric.quantile(q.crowd, 0.5, q), 2)
-    print(
-        "NUMBER" if q else "no number", event["title"][:70], "|", one.get("yes_sub_title"), sizes[0][0],
-        one.get("strike_type"), len(sizes), "| value", {m.get("expiration_value") for _, m in sizes}, "| prices",
-        len(prices), "|", q and (q.lower, q.upper, q.unit, middle),
-    )  # fmt: skip
-    return q
-
-
-def show_options(event, able, prices, moment):
-    q = options(event, able, prices, moment)
-    said = q and [f"{name[:20]} {share:.2f}" for name, share in zip(q.options, q.crowd, strict=True)]
-    print("CHOICE" if q else "no choice", kalshi._title(event)[:80], "|", len(able), "markets |", said)
-    return q
-
-
-kalshi._steps, kalshi._options = show_steps, show_options
-if topic == "statistics":
-    found = {bootcamp.STATISTICS: figures.draw(session, DAYS)}
-else:
-    sizes = {kind: 10 * rounds for kind, rounds in bootcamp.ROUNDS.items() if kind.endswith(f", {topic}")}
-    found = kalshi.draw(session, [moment_of(day) for day in DAYS], sizes)
-print("DRAWN", json.dumps(found))
-print({kind: len(entries) for kind, entries in found.items()}, round(time.time() - started), "seconds")
+s = requests.Session()
+for event, day in (("KXCPIYOY-26OCT", 10), ("KXCPIYOY-26OCT", 3), ("KXCPIYOY-26NOV", 24)):
+    markets = kalshi._archived(s, event) or kalshi._event(s, event)[1]
+    print(event, len(markets), [m["ticker"] for m in markets][:3], "archived", markets and markets[0].get("archived"))
+    for one in markets[len(markets) // 2 : len(markets) // 2 + 2]:
+        end = int(datetime(2026, 11, day, 15, tzinfo=UTC).timestamp())
+        series = event.split("-")[0]
+        for path in (f"/historical/markets/{one['ticker']}/candlesticks", f"/series/{series}/markets/{one['ticker']}/candlesticks"):
+            for minutes, back in ((60, 3), (60, 10), (1440, 5), (1440, 30), (1, 1)):
+                r = s.get(kalshi.API + path, params={"start_ts": end - back * 86400, "end_ts": end, "period_interval": minutes}, timeout=60)
+                found = r.json().get("candlesticks") if r.ok else None
+                print(one["ticker"], day, path.split("/")[1], minutes, back, r.status_code, len(found or []), str((found or [r.text[:150]])[-1])[:420])
+                time.sleep(0.4)
