@@ -155,3 +155,5 @@ jobs:
           fi
           retry gh api -X POST "repos/$REPO/actions/workflows/forecast.yml/dispatches" -f ref=main
           echo "The next run is started."
+          # GitHub drops most of the watchdog's timed runs, and the watchdog also starts the bootcamps.
+          gh api -X POST "repos/$REPO/actions/workflows/watchdog.yml/dispatches" -f ref=main || echo "No watchdog."

@@ -216,6 +216,13 @@ def test_the_chain_starts_the_next_run_once(github):
 
 
 @needs_tools
+def test_the_chain_wakes_the_watchdog_because_timed_runs_are_rare(github):
+    wake = "api -X POST repos/o/r/actions/workflows/watchdog.yml/dispatches -f ref=main"
+    assert github("forecast", "next", start=wake)[::2] == (0, 1)
+    assert github("forecast", "next", state="disabled_manually", start=wake)[::2] == (0, 0)
+
+
+@needs_tools
 def test_without_a_wait_timer_the_chain_stops_instead_of_racing(github):
     code, said, starts = github("forecast", "next", started=3)
     assert (code, starts) == (1, 0) and "no wait timer" in said
