@@ -106,6 +106,8 @@ Set these under **Settings > Secrets and variables > Actions > Variables**. All 
 - **The plan guard works on a real Claude plan.** Ten calls moved the weekly meter by less than one point.
 - **Nothing shows yet that it forecasts well.** The bot it started from did not beat a constant 50% in its author's test.
   The Replay workflow is how this bot is measured.
+- **Tried and dropped:** making every yes/no answer surer, and moving every one toward No. Both looked right on questions we
+  had read. On new ones neither gained anything.
 
 ## Measuring it: the exam
 
