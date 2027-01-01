@@ -12,8 +12,9 @@ memory. Before you work something out, look it up in the owner's foundation doc,
 
 1. **One change at a time.** Each one gets a line in `harness/versions.jsonl`, and the next waits until it is decided.
 2. **The exam decides, not a feeling.** Each run compares itself with the version before and signs its verdict.
-3. **The closed half stays closed.** Learn from the study half only, with `notes FILE --worst 5`, which marks what you
-   read. Never look up what the closed half asks.
+3. **No change because of a few misses, or after one round.** Ideas come from 100 answers or more, looked at together: the
+   worst ones are mostly bad luck. Read the study half only (`notes FILE --worst 5` marks what you read), and never look
+   up what the closed half asks.
 4. **The real team counts:** Claude and the stronger Gemini models. The small models alone only show what broke.
 5. **The owner's plan comes first.** Nothing may loosen `plan_guard.py`.
 6. **No human in the loop.** Nobody reads a forecast on an open question and then changes the bot.

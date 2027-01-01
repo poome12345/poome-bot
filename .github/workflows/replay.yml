@@ -17,6 +17,9 @@ on:
       models:
         description: Free models, best first, or "own" for the bot's own list. The same every time, or two versions can't be compared
         default: gemini-3.5-flash-lite,gemini-3.1-flash-lite
+      pass:
+        description: 1 keeps the answers it already has. 2, 3 and so on ask everything anew, to see how much answers move
+        default: "1"
       version:
         description: Let an older version take the exam (the number of its commit on main)
         default: ""
@@ -109,6 +112,7 @@ jobs:
           ASK_CLAUDE: ${{ inputs.claude }}
           LIST_ONLY: ${{ inputs.list_only }}
           DRY_RUN: ${{ inputs.dry_run }}
+          PASS: ${{ inputs.pass }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           KEENABLE_API_KEY: ${{ secrets.KEENABLE_API_KEY }}
@@ -146,7 +150,9 @@ jobs:
           if [ "$MODELS" != "own" ]; then
             export GEMINI_MODEL="${MODELS%%,*}" GEMINI_FALLBACK_MODELS="${MODELS#*,}"
           fi
-          options=(--rounds "$ROUNDS" --count "$COUNT" --skip "$SKIP" --minutes 80 --cache .replay --notes scores.sealed)
+          cache=.replay
+          if [ "$PASS" != "1" ]; then cache=".replay/pass-$PASS"; fi
+          options=(--rounds "$ROUNDS" --count "$COUNT" --skip "$SKIP" --minutes 80 --cache "$cache" --notes scores.sealed)
           if [ "$ASK_CLAUDE" = "true" ]; then options+=(--with-claude); fi
           if [ "$LIST_ONLY" = "true" ]; then options+=(--list); fi
           python -m forecast_bot replay "${options[@]}"
