@@ -7,7 +7,11 @@ permissions:
 jobs:
   look:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        topic: [statistics, economy, politics, science, culture, weather, sports]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -16,4 +20,6 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install -q --disable-pip-version-check --require-hashes -r requirements.txt
-      - run: PYTHONPATH=. python -u dev/kalshi_quick.py
+      - env:
+          TOPIC: ${{ matrix.topic }}
+        run: PYTHONPATH=. python -u dev/kalshi_look.py "$TOPIC"

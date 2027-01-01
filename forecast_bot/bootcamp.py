@@ -31,11 +31,13 @@ NIGHT = 9  # rounds
 DAY = date(2026, 11, 24)  # the newest day of the study half; later ones would show questions of the closed half
 NUMBERS = date(2026, 11, 3)  # a day whose numbers no test had asked before
 STATISTICS, PRICES = "number, statistics", "number, prices"
-# For each kind the rounds to draw, the never tested ones first. Yes/no has had 141 questions from Polymarket already.
+# For each kind the rounds to draw, the never tested ones first. Yes/no has had 141 questions from Polymarket already,
+# and numbers about money 90. About half of a real round asks for a number, a fifth is multiple choice.
 ROUNDS = {
-    STATISTICS: 3, "choice, culture": 2, "choice, economy": 1, "yes/no, weather": 2, "yes/no, sports": 2,
-    "yes/no, economy": 3, PRICES: 3, "choice, sports": 2, "yes/no, culture": 3, "choice, politics": 1,
-    "choice, science": 1, "yes/no, science": 2, "yes/no, politics": 2,
+    STATISTICS: 3, "choice, culture": 2, "number, weather": 1, "choice, economy": 1, "number, culture": 2,
+    "yes/no, sports": 2, "number, science": 1, "choice, politics": 1, "yes/no, weather": 1, "number, politics": 1,
+    "choice, sports": 2, "yes/no, culture": 2, "choice, science": 1, "yes/no, economy": 2, PRICES: 2,
+    "yes/no, science": 2, "yes/no, politics": 1,
 }  # fmt: skip
 
 
@@ -86,6 +88,8 @@ def _question(session: requests.Session, kind: str, entry: list[str]) -> Questio
         return series.one(session, entry[0], date.fromisoformat(entry[1]))
     if kind.startswith(kalshi.CHOICE):
         return kalshi.choice(session, entry[0], moment_of(DAY))
+    if kind.startswith(kalshi.NUMBER):
+        return kalshi.number(session, entry[0], moment_of(DAY))
     return kalshi.yes_no(session, entry[0], entry[1], moment_of(DAY))
 
 

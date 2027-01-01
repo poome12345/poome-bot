@@ -133,6 +133,64 @@ def test_an_event_that_gives_no_fair_choice_is_left_out(count, winner, prices):
     assert options(count, winner, prices) is None
 
 
+RAIN = (0.95, 0.80, 0.55, 0.30, 0.10)  # the market's chance of more than 1, 2, 3, 4 and 5 inches
+
+
+def rain(value="3.4", chances=RAIN, kind="greater", label="Above {} inches", **changes):
+    markets = [
+        market(
+            f"E-1-{n}", strike_type=kind, floor_strike=n, yes_sub_title=label.format(n), expiration_value=value,
+            result="yes" if kalshi._figure(value) is not None and kalshi._figure(value) > n else "no",
+        )
+        for n in range(1, len(chances) + 1)
+    ]  # fmt: skip
+    prices = {f"E-1-{n}": (chance, chance) for n, chance in enumerate(chances, 1)}
+    return event("E-1", *(one | changes for one in markets), title="Rain in Houston in Nov 2026?"), prices
+
+
+def test_a_row_of_sizes_is_one_question_for_the_number():
+    q = kalshi.number(service([rain()[0]], rain()[1]), "E-1", MOMENT)
+    assert (q.type, q.unit, q.resolution) == ("numeric", "inches", "3.4")
+    assert q.title == "Rain in Houston in Nov 2026? (On Dec 4, 2026) What will the number be?"
+    assert (q.lower, q.upper, q.open_lower, q.open_upper) == (0.0, 7.0, False, True) and "E-1-1 is it" in q.text
+    cdf = list(q.crowd)
+    numeric.check(cdf, q)
+    assert numeric.quantile(cdf, 0.45, q) == pytest.approx(3, abs=0.1)  # 55% for more than 3 inches
+    assert numeric.quantile(cdf, 0.90, q) == pytest.approx(5, abs=0.2) and replay.points(q, cdf) > 0
+    costs = kalshi.number(service([rain(label="At least ${}")[0]], rain()[1]), "E-1", MOMENT)
+    assert costs.unit == "dollars"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"value": "No"},
+        {"value": "3.4 million"},
+        {"chances": RAIN[:3]},  # too few sizes
+        {"chances": (0.3, 0.2, 0.1, 0.05)},  # the middle lies below the first size
+        {"kind": "between"},
+        {"result": "no"},  # the sizes are in another unit than the value
+    ],
+)
+def test_sizes_that_do_not_give_the_number_are_left_out(changes):
+    found, prices = rain(**changes)
+    assert kalshi.number(service([found], prices), "E-1", MOMENT) is None
+
+
+def test_a_draw_makes_numbers_of_rows_first_and_yes_no_of_the_rest():
+    events = []
+    for n, name in enumerate(("apple", "berry", "cherry", "lemon")):
+        one, _ = rain()
+        markets = [m | {"ticker": m["ticker"].replace("E-1", f"R-{n}")} for m in one["markets"]]
+        events.append(one | {"event_ticker": f"R-{n}", "series_ticker": "KXR", "title": name, "markets": markets})
+    prices = {f"R-{n}-{k}": (chance, chance) for n in range(4) for k, chance in enumerate(RAIN, 1)}
+    session = service(events, prices, topics={"KXR": "Health"})
+    drawn = kalshi.draw(session, MOMENT, {"number, science": 3, "yes/no, science": 3, "choice, science": 3})
+    assert [len(drawn[f"{form}, science"]) for form in ("number", "yes/no", "choice")] == [3, 1, 0]
+    asked = {ticker for found in drawn.values() for ticker, *_ in found}
+    assert asked == {"R-0", "R-1", "R-2", "R-3"}
+
+
 def test_markets_that_moved_to_the_archive_are_still_found():
     old = {"E-1": [market("E-1-A", result="yes")]}
     session = service([event("E-1", market("E-1-B"))], archive=old)
