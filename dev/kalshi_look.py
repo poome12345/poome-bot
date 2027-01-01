@@ -6,7 +6,12 @@ import requests
 from forecast_bot import kalshi
 
 s = requests.Session()
-for event, day in (("KXCPIYOY-26OCT", 10), ("KXCPIYOY-26OCT", 3), ("KXCPIYOY-26NOV", 24)):
+listed = []
+for series in ("KXCPIYOY", "KXAAAGASW", "KXPAYROLLS", "KXRT"):
+    found = kalshi._get(s, "/events", series_ticker=series, limit=200, min_close_ts=1793836800).get("events") or []
+    print("KXLIST", series, len(found), [(e["event_ticker"], e.get("sub_title")) for e in found][:12])
+    listed += [e["event_ticker"] for e in found]
+for event, day in [(e, d) for e in listed for d in (3, 10, 17) if any(w in e for w in ("26NOV1", "26OCT", "26NOV06", "26NOV0"))][:9]:
     markets = kalshi._archived(s, event) or kalshi._event(s, event)[1]
     print(event, len(markets), [m["ticker"] for m in markets][:3], "archived", markets and markets[0].get("archived"))
     for one in markets[len(markets) // 2 : len(markets) // 2 + 2]:
