@@ -83,7 +83,7 @@ def round_questions(
     events.sort(key=lambda event: hashlib.sha256(str(event.get("id")).encode()).hexdigest())
     found: list[Question] = []
     asked = {str(question.question_id) for question in before}
-    topics = [_words_of(question.title) for question in before]
+    topics = [words_of(question.title) for question in before]
     for event in events:
         if len(found) >= skip + count:
             break
@@ -96,7 +96,7 @@ def round_questions(
         question = _question(session, event, moment, why, volume)
         if question:
             found.append(question)
-            topics.append(_topic(event) | _words_of(question.title))
+            topics.append(_topic(event) | words_of(question.title))
     log.info("%s: %d events of a kind the bot is asked about; left out: %s", day, len(events), _words(why))
     return found[skip:]
 
@@ -104,10 +104,10 @@ def round_questions(
 def _topic(event: dict) -> set[str]:
     """The words that say what an event is about: those of its title and of its first question."""
     markets = event.get("markets") or [{}]
-    return _words_of(f"{event.get('title') or ''} {markets[0].get('question') or ''}")
+    return words_of(f"{event.get('title') or ''} {markets[0].get('question') or ''}")
 
 
-def _words_of(text: str) -> set[str]:
+def words_of(text: str) -> set[str]:
     return {word for word in re.findall(r"[^\W\d_]{4,}", text.lower()) if word not in _PLAIN}
 
 

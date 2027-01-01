@@ -79,7 +79,7 @@ def _parser() -> argparse.ArgumentParser:
     both.set_defaults(command=_compare)
 
     draw = commands.add_parser("draw", help="draw more questions for one half of the exam and print their numbers")
-    draw.add_argument("--half", choices=("study", "closed"), required=True)
+    draw.add_argument("--half", choices=("study", "closed", "bootcamp"), required=True)
     draw.add_argument("--days", required=True, help="days in the past, separated by commas")
     draw.set_defaults(command=_draw)
 
@@ -278,13 +278,15 @@ def _round(name: str, args, settings: Settings) -> list:
     """The questions of one past round: a day on Polymarket, numbers of a day, or a tournament this bot took part in."""
     import requests
 
-    from forecast_bot import exam, harness, polymarket, replay, series
+    from forecast_bot import bootcamp, exam, harness, polymarket, replay, series
     from forecast_bot.platform import Platform
 
     numbers = series.day_of(name)
     day = numbers or polymarket.day_of(name)
     if name in (exam.STUDY, exam.CLOSED):  # every version gets the questions that are fair to the newest one
         found = exam.questions(requests.Session(), name, len(harness.versions()))[args.skip : args.skip + args.count]
+    elif night := bootcamp.night_of(name):
+        found = bootcamp.questions(requests.Session(), night, args.count, args.skip)
     elif day:
         if day < args.closed_after:
             log.error("the models may know the answers: pick a day after %s", args.closed_after)
@@ -386,12 +388,17 @@ def _graded(args, half: str, team: str, rows: list[dict]) -> list[str]:
 def _draw(args, settings: Settings) -> int:
     import requests
 
-    from forecast_bot import exam
+    from forecast_bot import bootcamp, exam
 
     session, days = requests.Session(), [date.fromisoformat(day.strip()) for day in args.days.split(",")]
     if min(days) <= MODELS_KNOW_UNTIL:
         log.error("the models may know the answers: pick days after %s", MODELS_KNOW_UNTIL)
         return 1
+    if args.half == "bootcamp":
+        drawn = bootcamp.draw(session, days)
+        log.info("DRAWN %s %s", args.half, json.dumps(drawn))
+        log.info("%s", {kind: len(entries) for kind, entries in drawn.items()})
+        return 0
     before = [*exam.questions(session, exam.STUDY), *exam.questions(session, exam.CLOSED)]
     drawn = exam.draw(session, days, before)
     log.info("DRAWN %s %s", args.half, json.dumps(drawn))  # numbers only: a title of the closed half is never shown
