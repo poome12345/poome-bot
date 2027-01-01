@@ -48,3 +48,38 @@ jobs:
           fi
           gh api -X POST "$forecast/dispatches" -f ref=main
           echo "The last Forecast run started $age minutes ago, so a new one is started."
+  bootcamp:
+    name: Start tonight's bootcamp
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start it once the free models have a new day, which is 08:00 UTC, and again if it failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          case "${TODAY:=$(date -u +%F)}" in
+            2027-01-02) rounds=bootcamp-1 pass=1 ;;
+            2027-01-03) rounds=bootcamp-2 pass=1 ;;
+            2027-01-04) rounds=bootcamp-3 pass=1 ;;
+            2027-01-05) rounds=bootcamp-1 pass=2 ;; # everything a second time, to see how much the answers move
+            2027-01-06) rounds=bootcamp-2 pass=2 ;;
+            2027-01-07) rounds=bootcamp-3 pass=2 ;;
+            *) echo "No bootcamp today."; exit 0 ;;
+          esac
+          if [ "${HOUR:=$(date -u +%-H)}" -lt 8 ]; then
+            echo "Too early."
+            exit 0
+          fi
+          replay="repos/$REPO/actions/workflows/replay.yml"
+          runs=$(gh api "$replay/runs?per_page=50&created=>=${TODAY}T08:00:00Z")
+          good=$(jq '[.workflow_runs[] | select(.status != "completed" or .conclusion == "success")] | length' <<< "$runs")
+          if [ "$good" -gt 0 ] || [ "$(jq '.workflow_runs | length' <<< "$runs")" -ge 4 ]; then
+            echo "It was started, or failed too often."
+            exit 0
+          fi
+          gh api -X POST "$replay/dispatches" -f ref=main \
+            -f "inputs[rounds]=$rounds" -f "inputs[pass]=$pass" -f "inputs[count]=90"
+          echo "$rounds is started, pass $pass."

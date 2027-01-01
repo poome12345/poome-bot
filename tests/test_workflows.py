@@ -43,7 +43,7 @@ def test_rights_start_at_nothing_and_each_job_gets_the_least():
     rights = {name: {job: body["permissions"] for job, body in flow["jobs"].items()} for name, flow in FLOWS.items()}
     assert rights == {
         "forecast": {"forecast": {"contents": "write"}, "next": {"actions": "write"}},
-        "watchdog": {"check": {"actions": "write"}},
+        "watchdog": {"check": {"actions": "write"}, "bootcamp": {"actions": "write"}},
         "plan-test": {"test": {"contents": "write"}},
         "replay": {"replay": {"contents": "write"}},
         "ci": {"test": {"contents": "read"}},
@@ -190,17 +190,17 @@ def github(tmp_path):
         (tmp_path / name).write_text(text)
         (tmp_path / name).chmod(0o755)
 
-    def play(flow, job, state="active", started=26, runs=(), down=0):
+    def play(flow, job, state="active", started=26, runs=(), down=0, start=None, **settings):
         ago = lambda minutes: f"{datetime.now(UTC) - timedelta(minutes=minutes):%Y-%m-%dT%H:%M:%SZ}"  # noqa: E731
-        listed = [{"status": status, "run_started_at": ago(minutes)} for status, minutes in runs]
+        listed = [{"status": run[0], "run_started_at": ago(run[1]), "conclusion": (*run, None)[2]} for run in runs]
         world = {"state": state, "started": ago(started), "runs": listed, "down": down}
         (tmp_path / "world.json").write_text(json.dumps(world))
         (tmp_path / "calls").write_text("")
         (step,) = FLOWS[flow]["jobs"][job]["steps"]
-        env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "REPO": "o/r", "RUN": "5", "GH_TOKEN": "x"}
+        env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "REPO": "o/r", "RUN": "5", "GH_TOKEN": "x", **settings}
         done = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True)
         calls = (tmp_path / "calls").read_text().splitlines()
-        start = "api -X POST repos/o/r/actions/workflows/forecast.yml/dispatches -f ref=main"
+        start = start or "api -X POST repos/o/r/actions/workflows/forecast.yml/dispatches -f ref=main"
         return done.returncode, done.stdout + done.stderr, calls.count(start)
 
     return play
@@ -251,3 +251,21 @@ def test_the_chain_tries_again_when_github_is_down_for_a_moment(github):
 def test_the_watchdog_restarts_a_broken_chain_and_leaves_a_working_one_alone(github, runs, starts):
     code, _, started = github("watchdog", "check", runs=runs)
     assert (code, started) == (0, starts)
+
+
+@needs_tools
+def test_a_bootcamp_starts_once_a_night_and_again_only_if_it_failed(github):
+    start = (
+        "api -X POST repos/o/r/actions/workflows/replay.yml/dispatches -f ref=main "
+        "-f inputs[rounds]=bootcamp-{} -f inputs[pass]={} -f inputs[count]=90"
+    )
+    night = lambda day, hour="8", runs=(), rounds=1, turn=1: github(  # noqa: E731
+        "watchdog", "bootcamp", runs=runs, start=start.format(rounds, turn), TODAY=day, HOUR=hour
+    )
+    assert night("2027-01-02")[::2] == night("2027-01-03", rounds=2)[::2] == (0, 1)
+    assert night("2027-01-05", turn=2)[::2] == (0, 1)
+    assert night("2027-01-02", hour="7")[::2] == night("2027-01-08")[::2] == night("2027-01-01")[::2] == (0, 0)
+    assert night("2027-01-02", runs=[("in_progress", 9)])[::2] == (0, 0)
+    assert night("2027-01-02", runs=[("completed", 90, "success")])[::2] == (0, 0)
+    assert night("2027-01-02", runs=[("completed", 20, "failure")])[::2] == (0, 1)
+    assert night("2027-01-02", runs=[("completed", 20, "failure")] * 4)[::2] == (0, 0)

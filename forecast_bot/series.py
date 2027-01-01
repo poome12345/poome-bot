@@ -98,11 +98,16 @@ def round_questions(session: requests.Session, day: date) -> list[Question]:
     found = []
     for series in SERIES:
         try:
-            values = _values(session, series.id, day)
-            found.append(_question(series, values, day))
+            found.append(one(session, series.id, day))
         except (requests.RequestException, ValueError, KeyError) as error:
             log.warning("%s: no question for %s: %s", series.id, day, type(error).__name__)
     return sorted(found, key=lambda question: question.question_id)  # the numbers are as good as drawn by lot
+
+
+def one(session: requests.Session, name: str, day: date) -> Question:
+    """The question about one series."""
+    series = next(known for known in SERIES if known.id == name)
+    return _question(series, _values(session, name, day), day)
 
 
 def _values(session: requests.Session, name: str, day: date) -> list[tuple[date, float]]:
@@ -121,53 +126,82 @@ def _question(series: Series, values: list[tuple[date, float]], day: date) -> Qu
         raise ValueError("too few values")
     (last_day, last), (due, answer) = known[-1], later[0]
     steps = sum(last_day < when <= due for when, _ in values)
-    usual = _moves([value for _, value in known[-PAST[series.weekly] :]], steps, series.ratio)
-    low, high = (_moved(last, side * WIDTH * float(np.std(usual)), series.ratio) for side in (-1, 1))
-    digits = 2 - math.floor(math.log10(high - low))  # so that the range's width has three digits
-    low, high = round(low, digits), round(high, digits)
-    moment, shown = moment_of(day), "; ".join(f"{when}: {_said(value)}" for when, value in known[-SHOWN:])
-    question = Question(
-        post_id=0,
-        question_id=int(hashlib.sha256(f"{series.id} {day}".encode()).hexdigest()[:12], 16),
-        type=NUMERIC,
+    shown = "; ".join(f"{when}: {said(value)}" for when, value in known[-SHOWN:])
+    return built(
+        number=lot(series.id, str(day)),
         title=f"What will {series.name} be {series.when} {due:%B} {due.day}, {due.year}?",
         url=f"{PAGE}/{series.id}",
         description=(
             f"FRED, the database of the St. Louis Fed, publishes this as series {series.id}, in {series.unit}. The "
-            f"newest value known on {day:%B} {day.day}, {day.year} was {_said(last)}, for {last_day}.\n\n"
+            f"newest value known on {day:%B} {day.day}, {day.year} was {said(last)}, for {last_day}.\n\n"
             f"The last {min(SHOWN, len(known))} values: {shown}."
         ),
-        resolution_criteria=(
+        rules=(
             f"This question resolves as the value that FRED's series {series.id} shows for {due}. If there is none for "
             "that day, the last value before it counts."
         ),
         unit=series.unit,
-        lower=max(low, 0.0) if min(value for _, value in known) >= 0 else low,
+        last=last,
+        usual=moves([value for _, value in known[-PAST[series.weekly] :]], steps, series.ratio),
+        ratio=series.ratio,
+        signed=min(value for _, value in known) < 0,
+        answer=answer,
+        day=day,
+        due=datetime(due.year, due.month, due.day, tzinfo=UTC) + timedelta(days=series.lag),
+    )
+
+
+def built(
+    *, number: str, title: str, url: str, description: str, rules: str, unit: str, last: float, usual: np.ndarray,
+    ratio: bool, signed: bool, answer: float, day: date, due: datetime,
+) -> Question:  # fmt: skip
+    """A question for a number. `usual` holds the moves from the last value that were usual, for the range and the
+    yardstick, and `signed` says whether the number can be below zero."""
+    middle = float(np.mean(usual))
+    low, high = (_moved(last, middle + side * WIDTH * float(np.std(usual)), ratio) for side in (-1, 1))
+    digits = 2 - math.floor(math.log10(high - low))  # so that the range's width has three digits
+    low, high = round(low, digits), round(high, digits)
+    moment = moment_of(day)
+    question = Question(
+        post_id=0,
+        question_id=int(number[:12], 16),
+        type=NUMERIC,
+        title=title,
+        url=url,
+        description=description,
+        resolution_criteria=rules,
+        unit=unit,
+        lower=low if signed else max(low, 0.0),
         upper=high,
-        open_lower=low > 0,
+        open_lower=signed or low > 0,
         open_upper=True,
         open_time=moment,
         close_time=moment + OPEN_FOR,
-        resolve_time=datetime(due.year, due.month, due.day, tzinfo=UTC) + timedelta(days=series.lag),
+        resolve_time=due,
         resolution=repr(answer),
         tournament=f"numbers-{day}",
     )
-    levels = {level: _moved(last, float(np.percentile(usual, level)), series.ratio) for level in PERCENTILES}
+    levels = {level: _moved(last, float(np.percentile(usual, level)), ratio) for level in PERCENTILES}
     return replace(question, crowd=tuple(numeric.from_percentiles(levels, question)))
 
 
-def _moves(values: list[float], steps: int, ratio: bool) -> np.ndarray:
+def lot(*words: str) -> str:
+    """A number that is as good as drawn by lot, but always the same for the same words."""
+    return hashlib.sha256(" ".join(words).encode()).hexdigest()
+
+
+def moves(values: list[float], steps: int, ratio: bool) -> np.ndarray:
     """Every move over so many steps, and each one the other way round too."""
     row = np.log(values) if ratio else np.asarray(values)
-    moves = row[steps:] - row[:-steps]
-    if not np.any(moves):
+    found = row[steps:] - row[:-steps]
+    if not np.any(found):
         raise ValueError("it never moves")
-    return np.concatenate([moves, -moves])
+    return np.concatenate([found, -found])
 
 
 def _moved(value: float, move: float, ratio: bool) -> float:
     return value * math.exp(move) if ratio else value + move
 
 
-def _said(value: float) -> str:
+def said(value: float) -> str:
     return f"{value:,.10g}"

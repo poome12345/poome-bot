@@ -132,6 +132,12 @@ The exam only has yes/no questions, while about half of a real round asks for a 
 `numbers-2026-11-24`: what will the 10-year yield, the oil price or 28 other public series be about ten days later? The
 yardstick is plain statistics, the last value moved as far as it usually moves. A bot that reads the news should beat it.
 
+The **bootcamps** show where the bot is weak. `harness/bootcamp.json` holds 27 rounds of ten questions, each round of one
+kind: yes/no, multiple choice or numbers, about the economy, politics, science, culture, weather or sports. They come from
+Kalshi, a public market, and from ALFRED, which knows every official statistic as it stood on a past day. `bootcamp-1` to
+`bootcamp-3` take nine rounds each. In the first week of January 2027 the watchdog starts one every night. They are for
+learning only: whether a change counts is still up to the exam, and none of their questions is in it.
+
 How a whole round goes, in every type, only shows in the **rehearsal**: tick `dry_run`, and the bot meets the open questions of the practice area,
 which has every type, as if they had just opened, with live search, its own list of models, and Claude if you tick that
 box. Nothing is posted. Name a tournament such as `minibench` for its closed questions instead. Metaculus shows their
