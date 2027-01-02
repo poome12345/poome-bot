@@ -12,6 +12,7 @@ To set it up, follow [SETUP.md](SETUP.md).
 
 1. **First search.** Keenable, SearXNG, Google News, Wikipedia, the pages the question names, Manifold and Polymarket
    prices, and AskNews and FRED if their keys exist. All free, all at once. A source that fails is left out.
+   This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis.
 2. **A free model plans, searches and reads.** Before it sees any news it writes down what a Yes means, how often such
    a thing happens in the days that are left, and up to 8 searches. The bot runs them. The model then lists facts with
    exact quotes and writes a draft.
