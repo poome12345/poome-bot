@@ -1,6 +1,7 @@
 import json
 import shutil
 import subprocess
+from datetime import date
 
 import pytest
 
@@ -29,6 +30,7 @@ def project(tmp_path):
     (tmp_path / "harness").mkdir()
     (tmp_path / "CLAUDE.md").write_text("Rules.")
     (tmp_path / "harness" / "exam.json").write_text('{"study": {"2026-11-24": [1, 2]}, "closed": {"2026-12-15": [3]}}')
+    shutil.copy(harness.ROOT / "harness" / "team.json", tmp_path / "harness")
 
     def write(*lines):
         text = "".join(json.dumps(entry) + "\n" for entry in lines)
@@ -64,6 +66,43 @@ def test_a_word_in_a_prompt_changes_the_brain_but_a_comment_does_not(project):
 )
 def test_the_list_of_versions_keeps_the_order_of_things(lines, said):
     assert any(said in broken for broken in harness._ledger(lines, harness.ROOT))
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (lambda models: models.pop("gemini-3.8-flash"), "gemini-3.8-flash works in the bot, but"),
+        (lambda models: models["claude-opus-5-6"].update(jobs=[], decide="2030-01-01"), "claude-opus-5-6 works in the"),
+        (lambda models: models.update(x={"jobs": ["reads"], "note": "new"}), "x has a job in harness/team.json, but"),
+        (
+            lambda models: models.update(x={"jobs": [], "note": "new", "decide": "2027-01-01"}),
+            "the day to decide about",
+        ),
+        (lambda models: models.update(x={"jobs": [], "note": "new"}), "the day to decide about"),
+        (lambda models: models.update(x={"jobs": [], "note": "", "decide": "2030-01-01"}), "x: a note is missing"),
+        (lambda models: models["gemini-3.8-flash"].update(jobs=["cooks"]), "a job is neither reads nor judges"),
+        (
+            lambda models: [one.update(jobs=["reads"]) for one in models.values() if "free," in one["note"]],
+            "two models",
+        ),
+    ],
+)
+def test_no_model_is_forgotten(project, change, said):
+    """Gemini Helium was free for two weeks, the owner had asked for it, and nobody had given it a job."""
+    root, _ = project
+    path = root / "harness" / "team.json"
+    paper = json.loads(path.read_text())
+    assert harness._team(root, date(2027, 1, 2)) == []
+    change(paper["models"])
+    path.write_text(json.dumps(paper))
+    assert any(said in broken for broken in harness._team(root, date(2027, 1, 2)))
+
+
+def test_the_list_of_models_is_looked_through_every_month(project):
+    root, _ = project
+    (late,) = [broken for broken in harness._team(root, date(2027, 2, 20)) if "look" in broken]
+    assert "since 2027-01-02" in late
+    assert any(words.startswith("Judges: claude-opus-5-6, gemini-3.8-flash") for words in harness.state(root))
 
 
 def test_a_version_is_kept_only_after_the_whole_exam_and_a_check():
@@ -173,10 +212,15 @@ def test_the_state_is_worked_out_and_the_command_fails_when_a_rule_is_broken(pro
     root, write = project
     brain = harness.fingerprint(root)
     write(line(1, KEPT), line(2, DROPPED), line(3, brain=brain, runs={"study-small": 7}))
+    models = {"a": {"jobs": ["reads"]}, "b": {"jobs": ["reads", "judges"]}, "c": {}}
+    (root / "harness" / "team.json").write_text(json.dumps({"models": models}))
     assert harness.state(root) == [
         "Kept: version 1, one thing",
         "Being tested: version 3, one thing",
         "  still to take: study-real, closed-small, closed-real",
+        "Judges: b",
+        "Readers: a, b",
+        "On the bench: c",
         "Exam: 2 questions to study, 0 of them read; 1 closed, used 0 times",
         "Dropped so far: 2",
     ]
@@ -194,7 +238,7 @@ def test_the_harness_can_be_seen_on_a_page(project):
     root, _ = project
     page = harness.shown(root, markdown=True)
     assert page.startswith("## Where the project stands\n\n- Kept: version 1, one thing") and "❌" not in page
-    assert page.count("- ✅ ") == len(harness.rules(root)) == 7
+    assert page.count("- ✅ ") == len(harness.rules(root)) == 8
     (root / "CLAUDE.md").write_text("word " * 999)
     assert "- ❌ The rule book stays short\n  - CLAUDE.md has 999 words" in harness.shown(root, markdown=True)
 

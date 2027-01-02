@@ -1,0 +1,78 @@
+{
+ "looked": "2027-01-02",
+ "models": {
+  "claude-opus-5-6": {
+   "jobs": [
+    "judges"
+   ],
+   "note": "medium effort, on the owner's plan, so plan_guard.py decides when. Opus leads Metaculus's own list of models."
+  },
+  "gemini-3.8-flash": {
+   "jobs": [
+    "reads",
+    "judges"
+   ],
+   "note": "free, 20 requests a day; a failed request counts, too"
+  },
+  "gemini-3.7-flash": {
+   "jobs": [
+    "reads",
+    "judges"
+   ],
+   "note": "free, few requests a day, often overloaded"
+  },
+  "gemini-3.5-flash": {
+   "jobs": [
+    "reads",
+    "judges"
+   ],
+   "note": "free, 20 requests a day, often overloaded"
+  },
+  "gemini-3-flash-preview": {
+   "jobs": [
+    "reads",
+    "judges"
+   ],
+   "note": "free, 20 requests a day, steady"
+  },
+  "gemini-3.1-flash-lite": {
+   "jobs": [
+    "reads",
+    "judges"
+   ],
+   "note": "free, 500 requests a day; near the bottom of Metaculus's list as a judge"
+  },
+  "gemini-3.5-flash-lite": {
+   "jobs": [
+    "reads",
+    "judges"
+   ],
+   "note": "free, 500 requests a day; near the bottom of Metaculus's list as a judge"
+  },
+  "gemini-helium": {
+   "jobs": [],
+   "note": "free since December 18, 2026, 20 requests a day; being tried as a judge",
+   "decide": "2027-01-09"
+  },
+  "gemini-4-hydrogen": {
+   "jobs": [],
+   "note": "free; being tried as a judge",
+   "decide": "2027-01-09"
+  },
+  "gemini-3.6-flash": {
+   "jobs": [],
+   "note": "free; being tried as a judge",
+   "decide": "2027-01-09"
+  },
+  "claude-sonnet-5-6": {
+   "jobs": [],
+   "note": "half the price of Opus; on Metaculus's list its older brother is level with the free Gemini Flash",
+   "decide": "2027-01-25"
+  },
+  "claude-haiku-5-5": {
+   "jobs": [],
+   "note": "a fortieth of the price of Opus; a stand-in for Opus if the owner allows it past the brake",
+   "decide": "2027-01-25"
+  }
+ }
+}

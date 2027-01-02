@@ -19,6 +19,7 @@ import json
 import os
 import re
 import subprocess
+from datetime import date
 from pathlib import Path
 
 from forecast_bot.config import Settings
@@ -45,6 +46,8 @@ RULE_WORDS = 350  # CLAUDE.md
 PAGE_WORDS = 120  # the owner's page: one phone screen
 PAGE_PARTS = ("Score", "Testing now", "Next", "Waiting for you")
 LOOKS = 10  # runs on the closed half before it is worn out and a new one has to be drawn
+TEAM_DAYS = 35  # new free models come every month, so after this many days somebody has to look again
+READS, JUDGES = "reads", "judges"
 _MAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 _KNOWN_MAIL = re.compile(
     r"@(?:example\.|anthropic\.com|users\.noreply\.github\.com|asknews\.app|[ab]\.)", re.IGNORECASE
@@ -107,6 +110,7 @@ def rules(root: Path = ROOT, page: str | None = None) -> dict[str, list[str]]:
         "A version is never changed after it was written down": _unchanged(root),
         "Every result is signed by the run itself": _signed(found, receipts(root)),
         "No question is in the exam twice, and the closed half is not worn out": _exam(root, found),
+        "No model that we could use is forgotten, and two can judge without Claude": _team(root),
         "The rule book stays short": _rule_book(root),
         "No address of a person gets out": _private(root),
     }
@@ -231,6 +235,30 @@ def _exam(root: Path, found: list[dict]) -> list[str]:
     return broken
 
 
+def team(root: Path = ROOT) -> dict:
+    """Every model that we could use: its jobs, or a note why it has none and the day on which that is decided."""
+    return json.loads((root / "harness" / "team.json").read_text(encoding="utf-8"))
+
+
+def _team(root: Path, today: date | None = None) -> list[str]:
+    """The list and the bot say the same, and nobody sits on the bench without a reason and a date."""
+    paper, today = team(root), today or date.today()
+    asked, listed = {*Settings().models, Settings().claude_model}, paper["models"]
+    busy = {name for name, one in listed.items() if one.get("jobs")}
+    broken = [f"{name} works in the bot, but harness/team.json gives it no job" for name in sorted(asked - busy)]
+    broken += [f"{name} has a job in harness/team.json, but the bot never asks it" for name in sorted(busy - asked)]
+    for name, one in listed.items():
+        if not one.get("note") or set(one.get("jobs") or []) - {READS, JUDGES}:
+            broken.append(f"{name}: a note is missing, or a job is neither {READS} nor {JUDGES}")
+        if name not in busy and one.get("decide", "") < f"{today}":
+            broken.append(f"{name} sits on the bench and the day to decide about it is over")
+    if sum(JUDGES in (one.get("jobs") or []) for name, one in listed.items() if "claude" not in name) < 2:
+        broken.append("when Claude is out, fewer than two models can judge")
+    if (today - date.fromisoformat(paper["looked"])).days > TEAM_DAYS:
+        broken.append(f"new models may be free since {paper['looked']}: look, and write the day down")
+    return broken
+
+
 def _rule_book(root: Path) -> list[str]:
     words = len((root / "CLAUDE.md").read_text(encoding="utf-8").split())
     return (
@@ -271,6 +299,10 @@ def state(root: Path = ROOT) -> list[str]:
         lines.append(f"Being tested: version {trial['version']}, {trial['change']}")
         lines += [f"  {part}: {signed[run][2]}" for part, run in runs.items() if signed and run in signed]
         lines.append(f"  still to take: {', '.join(part for part in RUNS if part not in runs) or 'nothing, so decide'}")
+    jobs = {name: one.get("jobs") or [] for name, one in team(root)["models"].items()}
+    lines.append(f"Judges: {', '.join(name for name, has in jobs.items() if JUDGES in has)}")
+    lines.append(f"Readers: {', '.join(name for name, has in jobs.items() if READS in has)}")
+    lines.append(f"On the bench: {', '.join(name for name, has in jobs.items() if not has) or 'nobody'}")
     read = sum(map(len, paper.get(READ, {}).values()))
     lines.append(f"Exam: {study} questions to study, {read} of them read; {closed} closed, used {looks(found)} times")
     dropped = [str(line["version"]) for line in found if line["status"] == DROPPED]
