@@ -131,6 +131,24 @@ def judge(old: list[dict], new: list[dict]) -> tuple[str, list[str]]:
     return verdict, [*lines, f"Verdict: {verdict}."]
 
 
+def pooled(path: Path, version: int, pairs: list[dict]) -> tuple[int, str, list[str]]:
+    """The verdict on a planned upgrade over all its trials: how many questions, which verdict, and the numbers.
+
+    The answers of this run join those of the earlier ones. A question that comes again keeps its first answer, so
+    nobody can ask until the result is right.
+    """
+    with path.open("a", encoding="utf-8") as handle:
+        for pair in pairs:
+            handle.write(json.dumps({"version": version, **pair}) + "\n")
+    first: dict[int, dict] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        pair = json.loads(line)
+        if pair["version"] == version:
+            first.setdefault(pair["question"], pair)
+    old, new = ([{"question": n, **pair[side]} for n, pair in first.items()] for side in ("old", "new"))
+    return len(first), *judge(old, new)
+
+
 def _said(name: str, part: dict) -> str:
     return (
         f"{name}: {part['old']:+.1f} before, {part['new']:+.1f} now on {part['questions']} questions. "

@@ -3,7 +3,7 @@ from datetime import date
 
 import pytest
 
-from forecast_bot import cli, exam, harness, notes, polymarket, replay
+from forecast_bot import cli, exam, harness, notes, numeric, polymarket, replay
 from forecast_bot.exam import CLOSED, STUDY
 
 from .fakes import Response, Session, question
@@ -195,9 +195,43 @@ def test_the_calmer_yardstick_can_show_a_small_gain_but_never_hides_a_loss():
 
 
 def test_the_points_to_expect_are_best_at_the_price_of_the_market():
-    assert replay.expected(0.5, 0.2) == 0
-    best = max(range(1, 100), key=lambda share: replay.expected(share / 100, 0.2))
-    assert best == 20
+    asked = question()
+    assert replay.expected(asked, 0.5, 0.2) == 0
+    assert max(range(1, 100), key=lambda share: replay.expected(asked, share / 100, 0.2)) == 20
+    asked, market = question("multiple_choice"), {"Red": 0.6, "Green": 0.3, "Blue": 0.1}
+    even, swapped = dict.fromkeys(market, 1 / 3), {"Red": 0.1, "Green": 0.3, "Blue": 0.6}
+    assert replay.expected(asked, even, market) == pytest.approx(0)
+    assert replay.expected(asked, market, market) > 0 > replay.expected(asked, swapped, market)
+    asked = question("numeric")
+    near, off = (numeric.from_percentiles({0.1: m - 9, 0.5: m, 0.9: m + 9}, asked) for m in (50, 70))
+    assert replay.expected(asked, near, near) > replay.expected(asked, off, near)
+
+
+@pytest.mark.parametrize(("kind", "value", "resolution"), [
+    ("binary", 0.8, "no"),
+    ("multiple_choice", {"Red": 0.5, "Green": 0.3, "Blue": 0.2}, "Green"),
+])  # fmt: skip
+def test_the_points_to_expect_are_the_points_if_the_answer_is_certain(kind, value, resolution):
+    asked = question(kind, resolution=resolution)
+    sure = 0.0 if kind == "binary" else {option: float(option == resolution) for option in value}
+    assert replay.expected(asked, value, sure) == pytest.approx(replay.points(asked, value))
+
+
+def test_the_trials_of_an_upgrade_are_judged_together_and_no_question_gets_a_second_try(tmp_path):
+    path = tmp_path / "trials.jsonl"
+
+    def pairs(numbers, gain):
+        old = {"points": None, "expected": -10.0}
+        return [{"question": n, "old": old, "new": old | {"expected": gain + n % 3 - 10.0}} for n in numbers]
+
+    count, verdict, _ = exam.pooled(path, 9, pairs(range(30), 4))
+    assert (count, verdict) == (30, "unclear")  # without a single outcome nothing is certain
+    with_points = [pair | {side: pair[side] | {"points": float(pair["question"] % 7)} for side in ("old", "new")}
+                   for pair in pairs(range(30, 60), 4)]  # fmt: skip
+    count, verdict, said = exam.pooled(path, 9, with_points)
+    assert (count, verdict) == (60, "better") and "on 60 questions" in said[1]
+    assert exam.pooled(path, 9, pairs(range(60), -500))[:2] == (60, "better")
+    assert exam.pooled(path, 10, pairs(range(5), 4))[:2] == (5, "unclear")  # another upgrade starts from nothing
 
 
 def test_a_run_without_news_does_not_start():

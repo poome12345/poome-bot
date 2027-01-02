@@ -54,6 +54,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--skip", type=int, default=0, help="with --sample: leave out this many of the newest first")
     run.add_argument("--notes", type=Path, help="write encrypted notes here: what the bot read and thought")
     run.add_argument("--bench", default="", help="with --sample: models that judge the same facts on trial")
+    run.add_argument("--trials", type=Path, help="file with what the planned upgrade did in all its trials")
     run.set_defaults(command=_run)
 
     again = commands.add_parser("replay", help="forecast closed questions of past rounds as if they were new")
@@ -67,6 +68,7 @@ def _parser() -> argparse.ArgumentParser:
     again.add_argument("--notes", type=Path, help="write the encrypted scores and notes here")
     again.add_argument("--list", action="store_true", help="only say how many questions there are")
     again.add_argument("--bench", default="", help="models that judge the same facts on trial, without a say")
+    again.add_argument("--trials", type=Path, help="file with what the planned upgrade did in all its trials")
     again.set_defaults(command=_replay)
 
     read = commands.add_parser("notes", help="read encrypted notes about closed questions with your key")
@@ -267,7 +269,7 @@ def _run(args, settings: Settings) -> int:
         log.info(note)
     write_summary(outcomes, notes)
     if args.notes and kept:
-        _seal(kept, args.notes, settings, notes, claude)
+        _seal(kept, args, settings, notes, claude)
     return 1 if failures or any(not outcome.ok for outcome in outcomes) else 0
 
 
@@ -295,7 +297,7 @@ def _bench(names: str, settings: Settings, claude, cache_dir: Path | None = None
     return Bench.build(names, settings, claude, cache_dir)
 
 
-def _seal(kept: list, path: Path, settings: Settings, report: list[str], claude) -> None:
+def _seal(kept: list, args, settings: Settings, report: list[str], claude) -> None:
     """Keep what the bot read and thought, encrypted. Failing at this never fails the run."""
     from forecast_bot.notes import about_run, note, seal
 
@@ -305,8 +307,8 @@ def _seal(kept: list, path: Path, settings: Settings, report: list[str], claude)
             if tried:
                 from forecast_bot import replay
 
-                row["bench"] = replay.tried(forecast.question, tried, settings)
-        seal([about_run(report, claude, now()), *rows], path)
+                row |= replay.tried(forecast.question, forecast, tried, settings)
+        seal([about_run([*report, *_tried(args, rows)], claude, now()), *rows], args.notes)
     except Exception as error:
         log.warning("no notes were kept: %s", logs.describe(error))
 
@@ -383,6 +385,7 @@ def _replay(args, settings: Settings) -> int:
         log.info(line)
     if not rows:
         return 1
+    report += _tried(args, rows)
     if halves and args.cache:
         team = {(True, False): exam.SMALL, (False, True): exam.REAL}.get((steady, bool(claude)), "")
         report += _graded(args, halves[0], team, rows)
@@ -391,6 +394,21 @@ def _replay(args, settings: Settings) -> int:
     notes.seal([notes.about_run(report, claude, now()), *rows], args.notes)
     log.info("the scores are in the encrypted notes")
     return 0
+
+
+def _tried(args, rows: list[dict]) -> list[str]:
+    """What the planned upgrade did in all its trials so far, with the verdict in the name of this run's notes."""
+    from forecast_bot import exam, harness
+
+    plan = next((line for line in harness.versions() if line.get("status") == harness.PLANNED), None)
+    pairs = [row["trial"] for row in rows if row.get("trial")]
+    if not (plan and pairs and args.trials):
+        return []
+    count, verdict, said = exam.pooled(args.trials, plan["version"], pairs)
+    log.info("the trial of version %d: %s on %d questions so far", plan["version"], verdict, count)
+    receipt = f"trial-{plan['version']}-{count}-{verdict}\n"
+    args.notes.with_suffix(".receipt").write_text(receipt, encoding="utf-8")
+    return said
 
 
 def _graded(args, half: str, team: str, rows: list[dict]) -> list[str]:

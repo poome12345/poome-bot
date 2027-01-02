@@ -148,7 +148,8 @@ the run only says which parts of the questions Metaculus sends.
 After a `;` under `models` you can name judges on trial, for example
 `gemini-3.5-flash-lite,gemini-3.1-flash-lite;gemini-helium,claude-sonnet-5-6:medium`. They answer from the same facts for
 one request each. The notes keep what they said, and the forecast ignores it. `harness/team.json` lists every model that
-could get a job.
+could get a job. `team:a+b+c` stands for the judges of a planned upgrade: two of them answer, as they would live. The run
+adds its questions to those of the earlier trials and signs its notes with the verdict over them all.
 
 `fresh` under `rounds`, with `dry_run` ticked, is a rehearsal with a yardstick. It takes questions that are open on Kalshi
 today, half of them for a number. Nobody knows their answers yet, so the bot searches as it does in a round, except that it
@@ -158,9 +159,14 @@ totals are read before these questions are decided.
 ## The harness
 
 `python -m forecast_bot harness` says where the project stands and which of its own rules are broken. The same checks run on
-every push, and the page of each CI run shows every rule with a tick or a cross. The badge above is green while all hold. `harness/versions.jsonl` lists every way of thinking the bot has had, and only one may be on
-trial at a time. When something goes wrong, a check is added. `CLAUDE.md` is the short rule book for any Claude that works
-here, and `.claude/agents/supervisor.md` is the one that checks its work.
+every push, and the page of each CI run shows every rule with a tick or a cross. The badge above is green while all hold.
+`harness/versions.jsonl` lists every way of thinking the bot has had, and only one may be on trial at a time. When something
+goes wrong, a check is added. `CLAUDE.md` is the short rule book for any Claude that works here, and
+`.claude/agents/supervisor.md` is the one that checks its work.
+
+An **upgrade** has four steps. Its line says what changes and what that should do, with a number, before anybody has tried
+it, and nobody may rewrite that later. It goes live only after it has won a trial on 50 questions or more. Then it is
+followed. On a day that was set before, what it did stands next to what we expected, and it is kept or taken back.
 
 ## Privacy
 

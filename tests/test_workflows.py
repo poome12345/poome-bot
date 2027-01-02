@@ -298,7 +298,8 @@ def test_two_bootcamps_start_a_day_one_after_the_other_until_all_are_done(github
     assert starts("2027-01-02 12:00 UTC", run(0, first), run(1, second)) == []  # this day's requests are used
     assert starts("2027-01-03 07:50 UTC", run(0, first), run(1, second)) == []  # still the same day for the free models
     assert starts("2027-01-03 08:10 UTC", run(0, first), run(1, second)) == [2]
-    judges = "gemini-helium,gemini-3.8-flash,gemini-3-flash-preview,gemini-3.5-flash"
+    strong = ("gemini-3.8-flash", "gemini-helium", "gemini-3.7-flash", "gemini-3.5-flash", "gemini-3-flash-preview")
+    judges = f"team:{'+'.join(strong)}"  # as the planned upgrade would live
 
     def trial(now, *runs, rounds="fresh", count=30, skip=0, models=None, dry="true"):
         models = models or ",".join(lite)
@@ -314,8 +315,8 @@ def test_two_bootcamps_start_a_day_one_after_the_other_until_all_are_done(github
     assert trial("2027-01-03 10:30 UTC", both[0]) == 0
     assert trial("2027-01-03 10:30 UTC", *both) == 1  # the whole bot on questions of today, after the day's bootcamps
     assert trial("2027-01-03 12:00 UTC", *both, once) == 0
-    night, old = [run(4, "2027-01-04T08:07:00Z"), run(5, "2027-01-04T09:37:00Z")], {"count": 20, "dry": "false"}
-    assert trial("2027-01-04 11:00 UTC", *night, rounds="bootcamp-1", skip=20, **old) == 1
+    night, old = [run(4, "2027-01-04T08:07:00Z"), run(5, "2027-01-04T09:37:00Z")], {"count": 30, "dry": "false"}
+    assert trial("2027-01-04 11:00 UTC", *night, rounds="bootcamp-1", skip=21, **old) == 1
     done = [run(at, first) for at in range(6)]
     assert trial("2027-01-05 08:10 UTC", *done, rounds="bootcamp-2", models=",".join(lite[::-1]), **old) == 1
     by_hand = {**run(0, second), "display_title": "bootcamp-1, pass 1, at most 30, own"}

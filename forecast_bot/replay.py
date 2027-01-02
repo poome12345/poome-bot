@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import math
+import operator
 import statistics
 import threading
 from collections.abc import Callable
@@ -31,6 +32,7 @@ from forecast_bot.research import _MARKET_PAGE, MARKET, Source
 log = logging.getLogger(__name__)
 
 OUTSIDE = 0.05  # what Metaculus's own uniform guess puts beyond each open end of a range
+TEAM = "team:"  # before the name of a judge that answers for a planned upgrade (bench.py)
 
 
 def pick(questions: list[Question], count: int, skip: int = 0) -> list[Question]:
@@ -46,20 +48,35 @@ def points(question: Question, value) -> float:
     In a tournament the points depend on what the other bots say. The difference between two forecasts for the same
     question is the same there as here, and that is what a comparison needs.
     """
+    worth = _worth(question, value)
     if question.type == BINARY:
-        return 100.0 * math.log((value if question.resolution == "yes" else 1.0 - value) / 0.5)
+        return worth[0 if question.resolution == "yes" else 1]
     if question.type == MULTIPLE_CHOICE:
-        return 100.0 * math.log(value[question.resolution] * len(question.options))
-    masses, place = numeric.pmf(value), numeric.outcome_bin(question.resolution, question)
-    if place in (0, len(masses) - 1):
-        return 50.0 * math.log(max(masses[place], 1e-9) / OUTSIDE)
-    inside = 1.0 - OUTSIDE * (question.open_lower + question.open_upper)
-    return 50.0 * math.log(masses[place] * (question.cdf_size - 1) / inside)
+        return worth[question.options.index(question.resolution)]
+    return worth[numeric.outcome_bin(question.resolution, question)]
 
 
-def expected(value: float, market: float) -> float:
-    """The points to expect for a yes/no forecast if the market's price is the true chance. Luck hardly moves this."""
-    return 100.0 * (market * math.log(value / 0.5) + (1.0 - market) * math.log((1.0 - value) / 0.5))
+def expected(question: Question, value, market) -> float:
+    """The points to expect for a forecast if the market's prices are the true chances. Luck hardly moves this."""
+    if question.type == BINARY:
+        chances = [market, 1.0 - market]
+    elif question.type == MULTIPLE_CHOICE:
+        chances = [market[option] for option in question.options]
+    else:
+        chances = list(numeric.pmf(market))
+    return sum(map(operator.mul, chances, _worth(question, value))) / sum(chances)
+
+
+def _worth(question: Question, value) -> list[float]:
+    """The points that a forecast gets for each thing that can happen, in order."""
+    if question.type == BINARY:
+        return [100.0 * math.log(share / 0.5) for share in (value, 1.0 - value)]
+    if question.type == MULTIPLE_CHOICE:
+        return [100.0 * math.log(value[option] * len(question.options)) for option in question.options]
+    masses = numeric.pmf(value)
+    inside = (1.0 - OUTSIDE * (question.open_lower + question.open_upper)) / (question.cdf_size - 1)
+    guess = [OUTSIDE, *[inside] * (len(masses) - 2), OUTSIDE]
+    return [50.0 * math.log(max(mass, 1e-9) / even) for mass, even in zip(masses, guess, strict=True)]
 
 
 def scored(question: Question, forecast: Forecast, settings: Settings) -> dict:
@@ -80,15 +97,33 @@ def scored(question: Question, forecast: Forecast, settings: Settings) -> dict:
         "claude_points": worth(claude),
         "crowd": compact(question, crowd),
         "crowd_points": points(question, crowd) if crowd else None,
-        "expected": expected(forecast.value, crowd) if crowd and question.type == BINARY else None,
+        "expected": expected(question, forecast.value, crowd) if crowd else None,
     }
 
 
-def tried(question: Question, members: list, settings: Settings) -> list[dict]:
-    """What the judges on the bench said, with points if the answer is known."""
-    values = [(member.model, combine(question, [member.value], settings)) for member in members]
-    known = question.resolution not in (None, "annulled", "ambiguous")
-    return [{"model": m, "exact": v, "points": points(question, v) if known else None} for m, v in values]
+def tried(question: Question, forecast: Forecast, members: list, settings: Settings) -> dict:
+    """What the judges on the bench said, and for a planned upgrade what the bot would have said with it."""
+    known, crowd = question.resolution not in (None, "annulled", "ambiguous"), crowd_value(question)
+
+    def worth(value) -> dict:
+        return {
+            "points": points(question, value) if known else None,
+            "expected": expected(question, value, crowd) if crowd else None,
+        }
+
+    def mean(heard: list):
+        return combine(question, [member.value for member in heard], settings)
+
+    values = [(member.model, mean([member])) for member in members]
+    notes = {"bench": [{"model": name, "exact": value, **worth(value)} for name, value in values]}
+    team = [member for member in members if member.model.startswith(TEAM)]
+    if team:
+        heard = [*team, *(member for member in forecast.members if member.model.startswith("claude"))]
+        if len(heard) < 2:  # the forecast of the model that read counts only then
+            heard = [*forecast.study.members, *heard]
+        sides = {"old": worth(forecast.value), "new": worth(mean(heard))}
+        notes["trial"] = {"question": question.question_id, **sides}
+    return notes
 
 
 def replay(
@@ -110,7 +145,7 @@ def replay(
             forecast = forecaster.forecast(question, as_of=question.open_time)
             row = scored(question, forecast, settings)
             if bench:
-                row["bench"] = tried(question, bench.answers(forecaster, question, forecast), settings)
+                row |= tried(question, forecast, bench.answers(forecaster, question, forecast), settings)
         except Exception as error:  # one question failing must not stop the others
             log.warning("question %d could not be replayed: %s", question.question_id, describe(error))
             return None

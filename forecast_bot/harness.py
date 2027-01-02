@@ -9,6 +9,9 @@ to beat, and which runs of the exam it took. It holds no score, because this rep
 
 What a line says about a run is checked against the run's own receipt: the name of its notes on the `notes` branch,
 which the run wrote itself. Nothing that a person or an AI typed in is believed.
+
+The exam is the long way. When we see a need, an upgrade may take a shorter one: write down what changes and what it
+should do, win a trial against the bot as it is, go live, be followed, and on a day set before be kept or taken back.
 """
 
 from __future__ import annotations
@@ -34,13 +37,17 @@ BRAIN = (
 HABITS = ("models", "claude_model", "claude_effort", "binary_clamp", "binary_shrink", "mc_floor", "tail_widening")
 
 TESTING, KEPT, DROPPED, REPAIR = "testing", "kept", "dropped", "repair"
+PLANNED, UPGRADE = "planned", "upgrade"  # an upgrade that is written down and tried out, and one that is live
 RUNS = tuple(f"{half}-{team}" for half in (STUDY, CLOSED) for team in (SMALL, REAL))
 RECEIPT = re.compile(r"\d{4}-\d\d-\d\d-(study|closed)-(small|real)-([0-9a-f]{12})-([a-z]+)-(\d+)\.sealed")
+TRIED = re.compile(r"\d{4}-\d\d-\d\d-(trial-\d+)-(\d+)-([a-z]+)-(\d+)\.sealed")
 GROUNDS = (
     "score",
     "bug",
     "evidence",
 )  # why a version was kept: it won, it repaired a plain mistake, or others showed it
+TRIAL = 50  # questions on which an upgrade has to win before it goes live
+QUIET = ((date(2027, 1, 8), date(2027, 1, 13)),)  # nobody builds: the owner's plan belongs to the round
 LINE_CHARS = 160
 RULE_WORDS = 350  # CLAUDE.md
 PAGE_WORDS = 120  # the owner's page: one phone screen
@@ -93,22 +100,27 @@ def _git(root: Path, *words: str) -> str | None:
 
 
 def receipts(root: Path = ROOT) -> dict[int, tuple[str, str, str]] | None:
-    """For each run of the exam: the part it took, the brain and the verdict. None if the notes branch is not here."""
+    """For each run of the exam: the part it took, the brain and the verdict. None if the notes branch is not here.
+
+    For a trial of an upgrade: "trial-" and its version, the number of questions so far, and the verdict over them all.
+    """
     listed = _git(root, "ls-tree", "--name-only", "origin/notes")
     if listed is None:
         return None
-    found = filter(None, map(RECEIPT.fullmatch, listed.splitlines()))
-    return {int(m[5]): (f"{m[1]}-{m[2]}", m[3], m[4]) for m in found}
+    names = listed.splitlines()
+    signed = {int(m[5]): (f"{m[1]}-{m[2]}", m[3], m[4]) for m in filter(None, map(RECEIPT.fullmatch, names))}
+    return signed | {int(m[4]): (m[1], m[2], m[3]) for m in filter(None, map(TRIED.fullmatch, names))}
 
 
 def rules(root: Path = ROOT, page: str | None = None) -> dict[str, list[str]]:
     """Each rule in plain words, with everything that breaks it right now."""
-    found = versions(root)
+    found, signed = versions(root), receipts(root)
     checked = {
         "One change at a time, and it has to beat the last version that was kept": _ledger(found, root),
+        "An upgrade says first what it should do, wins a trial, and is kept or taken back": _upgrades(found),
         "The bot thinks like its newest version on the list": _current(found, root),
         "A version is never changed after it was written down": _unchanged(root),
-        "Every result is signed by the run itself": _signed(found, receipts(root)),
+        "Every result is signed by the run itself": _signed(found, signed) + _tried(found, signed),
         "No question is in the exam twice, and the closed half is not worn out": _exam(root, found),
         "No model that we could use is forgotten, and two can judge without Claude": _team(root),
         "The rule book stays short": _rule_book(root),
@@ -124,10 +136,12 @@ def problems(root: Path = ROOT, page: str | None = None) -> list[str]:
 
 
 def _current(found: list[dict], root: Path) -> list[str]:
-    if not found or found[-1]["brain"] == fingerprint(root):
+    """What is only planned isn't in the bot yet, and what was dropped has to be out of it again."""
+    live = [line for line in found if line.get("status") not in (PLANNED, DROPPED)]
+    if not live or live[-1]["brain"] == fingerprint(root):
         return []
     return [
-        f"the bot thinks differently than version {found[-1]['version']}. One change, one new line in "
+        f"the bot thinks differently than version {live[-1]['version']}. One change, one new line in "
         f'harness/versions.jsonl, with "brain": "{fingerprint(root)}"'
     ]
 
@@ -136,25 +150,67 @@ def _ledger(found: list[dict], root: Path) -> list[str]:
     broken = []
     if [line.get("version") for line in found] != list(range(1, len(found) + 1)):
         return ["the versions in harness/versions.jsonl must count 1, 2, 3 ..."]
-    kept = 1
+    kept, live = [1], 1
     for line in found:
         name, status = f"version {line['version']}", line.get("status")
         for field in ("change", "why"):
-            if not 0 < len(line.get(field) or "") <= LINE_CHARS:
-                broken.append(f'{name}: "{field}" takes 1 to {LINE_CHARS} characters')
-        if status not in (TESTING, KEPT, DROPPED, REPAIR) or not re.fullmatch(r"[0-9a-f]{12}", line.get("brain", "")):
+            broken += _told(line, field)
+        built = not _upgrade(line) or status in (UPGRADE, KEPT)
+        if status not in (TESTING, KEPT, DROPPED, REPAIR, PLANNED, UPGRADE) or (
+            built and not re.fullmatch(r"[0-9a-f]{12}", line.get("brain", ""))
+        ):
             broken.append(f"{name}: status or brain is missing")
-        if line["version"] > 1 and line.get("against") != kept:
-            broken.append(f"{name} has to beat version {kept}, the last one that was kept")
-        if status == TESTING and any(later.get("status") != REPAIR for later in found[line["version"] :]):
-            broken.append(f"{name} is still being tested, so only a repair may come in between")
+        rivals = kept if status == REPAIR else kept[-1:]
+        if _upgrade(line) and line.get("against") != live:
+            broken.append(f"{name} has to beat version {live}, the one it takes the place of")
+        elif not _upgrade(line) and line["version"] > 1 and line.get("against") not in rivals:
+            broken.append(f"{name} has to beat version {kept[-1]}, the last one that was kept")
+        later = [one for one in found[line["version"] :] if one.get("status") != REPAIR and not _upgrade(one)]
+        if status == TESTING and later:
+            broken.append(f"{name} is still being tested, so only a repair or an upgrade may come in between")
         if unknown := set(line.get("runs") or {}) - set(RUNS):
             broken.append(f"{name}: unknown runs {', '.join(sorted(unknown))}")
         if status == REPAIR:
             broken += _repaired(line, root)
         if status == KEPT:
-            broken += _earned(line, found) if line["version"] > 1 else []
-            kept = line["version"]
+            broken += _earned(line, found) if line["version"] > 1 and not _upgrade(line) else []
+            kept.append(line["version"])
+        if status not in (PLANNED, DROPPED):
+            live = line["version"]
+    return broken
+
+
+def _told(line: dict, field: str) -> list[str]:
+    said = 0 < len(line.get(field) or "") <= LINE_CHARS
+    return [] if said else [f'version {line["version"]}: "{field}" takes 1 to {LINE_CHARS} characters']
+
+
+def _upgrade(line: dict) -> bool:
+    return "expect" in line or line.get("status") in (PLANNED, UPGRADE)
+
+
+def _upgrades(found: list[dict], today: date | None = None) -> list[str]:
+    """The owner's rule of January 2, 2027: say what changes and what it should do, try it, follow it, then decide."""
+    broken, now = [], f"{today or date.today()}"
+    for line in filter(_upgrade, found):
+        name, status, look = f"version {line['version']}", line.get("status"), str(line.get("look") or "")
+        broken += _told(line, "expect")
+        if not re.search(r"\d", line.get("expect") or ""):
+            broken.append(f"{name}: say with a number what it should do, so that it can turn out wrong")
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d", look):
+            broken.append(f"{name}: set the day on which we look at what it did")
+        elif status in (PLANNED, UPGRADE) and look < now:
+            broken.append(f"{name}: the day to look at what it did is over, so keep it or go back")
+        elif status == KEPT and now < look:
+            broken.append(f"{name} was kept before the day on which we look at what it did")
+        if status in (UPGRADE, KEPT) and not line.get("trial"):
+            broken.append(f"{name} went live without a trial")
+        if status in (UPGRADE, KEPT) and not _checked(line):
+            broken.append(f"{name} went live without a go from the supervisor for this brain")
+        broken += _told(line, "saw") if status in (KEPT, DROPPED) else []
+    waiting = [f"{line['version']}" for line in found if line.get("status") in (PLANNED, UPGRADE)]
+    if len(waiting) > 1:
+        broken.append(f"versions {' and '.join(waiting)} are both open: one upgrade at a time")
     return broken
 
 
@@ -168,7 +224,7 @@ def _repaired(line: dict, root: Path) -> list[str]:
 
 def _checked(line: dict) -> bool:
     """A go is for one state of the bot. If the bot changed after the supervisor saw it, the go is worth nothing."""
-    return line.get("supervisor") == f"go {line['brain']}"
+    return line.get("supervisor") == f"go {line.get('brain')}"
 
 
 def _earned(line: dict, found: list[dict]) -> list[str]:
@@ -207,14 +263,40 @@ def _signed(found: list[dict], signed: dict[int, tuple[str, str, str]] | None) -
     return broken
 
 
+def _tried(found: list[dict], signed: dict[int, tuple[str, str, str]] | None) -> list[str]:
+    """An upgrade goes live with the newest verdict over its whole trial, and not with the best one on the way."""
+    broken = []
+    for line in found:
+        name, run = f"version {line['version']}", line.get("trial")
+        if not run or signed is None:
+            broken += ["the trials can't be checked without the notes branch"] if run and os.environ.get("CI") else []
+            continue
+        runs = [number for number, receipt in signed.items() if receipt[0] == f"trial-{line['version']}"]
+        if run not in runs:
+            broken.append(f"{name}: run {run} is no trial of this version")
+        elif run != max(runs):
+            broken.append(f"{name}: run {max(runs)} is a newer trial than run {run}")
+        elif line["status"] != DROPPED and (int(signed[run][1]) < TRIAL or signed[run][2] != BETTER):
+            broken.append(f"{name} went live, but its trial says {signed[run][2]} on {signed[run][1]} questions")
+    return broken
+
+
 def _unchanged(root: Path) -> list[str]:
-    """A new way of thinking takes a new line. Nobody may slip it in under the number of an old one."""
-    brains: dict[int, set[str]] = {}
-    for text in (_git(root, "log", "-p", "--format=", "--", "harness/versions.jsonl") or "").splitlines():
-        if text.startswith("+{"):
-            line = json.loads(text[1:])
-            brains.setdefault(line["version"], set()).add(line["brain"])
-    return [f"version {n} got another brain after it was written down" for n, all_ in brains.items() if len(all_) > 1]
+    """A new way of thinking takes a new line. Nobody may slip it in under the number of an old one.
+
+    What an upgrade should do is written down before anybody knows what it does, and then left alone.
+    """
+    brains, hopes, first = {}, {}, {}
+    history = _git(root, "log", "--reverse", "-p", "--format=", "--", "harness/versions.jsonl") or ""
+    for line in (json.loads(text[1:]) for text in history.splitlines() if text.startswith("+{")):
+        number = line["version"]
+        first.setdefault(number, line)
+        brains.setdefault(number, set()).update({line["brain"]} if "brain" in line else ())
+        hopes.setdefault(number, set()).add(line.get("expect"))
+    broken = [f"version {n} got another brain after it was written down" for n, had in brains.items() if len(had) > 1]
+    broken += [f"version {n}: what it should do was rewritten later" for n, had in hopes.items() if len(had) > 1]
+    unplanned = [n for n, line in first.items() if _upgrade(line) and line["status"] != PLANNED]
+    return broken + [f"version {n} was never planned: first say what it should do, then try it" for n in unplanned]
 
 
 def looks(found: list[dict]) -> int:
@@ -286,7 +368,7 @@ def _private(root: Path) -> list[str]:
     return broken
 
 
-def state(root: Path = ROOT) -> list[str]:
+def state(root: Path = ROOT, today: date | None = None) -> list[str]:
     """Where the project stands, worked out from the files. It is the memory that never gets longer."""
     found, signed = versions(root), receipts(root)
     paper = json.loads((root / "harness" / "exam.json").read_text(encoding="utf-8"))
@@ -299,6 +381,10 @@ def state(root: Path = ROOT) -> list[str]:
         lines.append(f"Being tested: version {trial['version']}, {trial['change']}")
         lines += [f"  {part}: {signed[run][2]}" for part, run in runs.items() if signed and run in signed]
         lines.append(f"  still to take: {', '.join(part for part in RUNS if part not in runs) or 'nothing, so decide'}")
+    lines += [words for line in found if line["status"] in (PLANNED, UPGRADE) for words in _followed(line, signed)]
+    for start, end in QUIET:
+        if (today or date.today()) <= end:
+            lines.append(f"Quiet from {start} to {end}: build nothing, the owner's plan belongs to the round")
     jobs = {name: one.get("jobs") or [] for name, one in team(root)["models"].items()}
     lines.append(f"Judges: {', '.join(name for name, has in jobs.items() if JUDGES in has)}")
     lines.append(f"Readers: {', '.join(name for name, has in jobs.items() if READS in has)}")
@@ -308,6 +394,18 @@ def state(root: Path = ROOT) -> list[str]:
     dropped = [str(line["version"]) for line in found if line["status"] == DROPPED]
     lines.append(f"Dropped so far: {', '.join(dropped) or 'none'}")
     return lines
+
+
+def _followed(line: dict, signed: dict[int, tuple[str, str, str]] | None) -> list[str]:
+    """An upgrade that is not decided yet: what it should do, and how far it is."""
+    runs = [run for run, receipt in (signed or {}).items() if receipt[0] == f"trial-{line['version']}"]
+    _, questions, verdict = signed[max(runs)] if runs else ("", "0", "nothing yet")
+    return [
+        f"Upgrade {'on trial' if line['status'] == PLANNED else 'live'}: version {line['version']}, {line['change']}",
+        f"  it should: {line['expect']}",
+        f"  its trial so far: {verdict} on {questions} questions; it takes {BETTER} on {TRIAL} to go live",
+        f"  on {line['look']} we look at what it did, and it is kept or taken back",
+    ]
 
 
 def shown(root: Path = ROOT, page: str | None = None, markdown: bool = False) -> str:

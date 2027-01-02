@@ -6,7 +6,7 @@ from datetime import date
 import pytest
 
 from forecast_bot import cli, harness
-from forecast_bot.harness import DROPPED, KEPT, REPAIR, TESTING
+from forecast_bot.harness import DROPPED, KEPT, PLANNED, REPAIR, TESTING, UPGRADE
 
 BRAIN = "0123456789ab"
 PAGE = "Score: 1\nTesting now: x\nNext: y\nWaiting for you: z"
@@ -59,7 +59,7 @@ def test_a_word_in_a_prompt_changes_the_brain_but_a_comment_does_not(project):
         ([line(1, KEPT), line(2, change="")], '"change" takes 1 to 160 characters'),
         ([line(1, KEPT), line(2, why="x" * 161)], '"why" takes 1 to 160 characters'),
         ([line(1, KEPT), line(2, "maybe")], "status or brain is missing"),
-        ([line(1, KEPT), line(2), line(3)], "version 2 is still being tested, so only a repair may come in between"),
+        ([line(1, KEPT), line(2), line(3)], "version 2 is still being tested, so only a repair or an upgrade may"),
         ([line(1, KEPT), line(2, DROPPED), line(3, against=2)], "version 3 has to beat version 1"),
         ([line(1, KEPT), line(2, runs={"study-huge": 5})], "unknown runs study-huge"),
     ],
@@ -139,6 +139,129 @@ def test_a_repair_may_come_in_between_with_its_test_and_a_go(project):
         assert "without a go" in unseen
 
 
+HOPE = {"expect": "3 points closer to the price", "look": "2027-01-14"}
+DAY, AFTER = date(2027, 1, 7), date(2027, 1, 14)
+
+
+def upgrade(version, status=PLANNED, against=1, **changes):
+    """One line of an upgrade at each of its steps: written down, live, and kept or taken back."""
+    live = {} if status == PLANNED else {"trial": 7, "supervisor": f"go {BRAIN}"}
+    done = {"saw": "4 points closer"} if status in (KEPT, DROPPED) else {}
+    return line(version, status, against, **HOPE, **live, **done) | changes
+
+
+def test_an_upgrade_goes_from_a_plan_to_a_trial_to_the_live_bot_to_a_decision():
+    """The owner's rule of January 2, 2027. It may overtake a version that waits for its exam."""
+    before = [line(1, KEPT), line(2), line(3, REPAIR, test="test_the_project_keeps_its_own_rules")]
+    before[2]["supervisor"] = f"go {BRAIN}"
+    for status, today in ((PLANNED, DAY), (UPGRADE, DAY), (DROPPED, DAY), (KEPT, AFTER)):
+        one = upgrade(4, status, against=3)  # it takes the place of the newest version, and not of the last kept one
+        assert harness._ledger([*before, one], harness.ROOT) == [], status
+        assert harness._upgrades([*before, one], today) == [], status
+    repair = before[2] | {"version": 5}
+    assert harness._ledger([*before, upgrade(4, KEPT, against=3), repair], harness.ROOT) == []
+    (broken,) = harness._ledger([*before, upgrade(4)], harness.ROOT)
+    assert "has to beat version 3, the one it takes the place of" in broken
+    taken_back = [*before, upgrade(4, DROPPED, against=3), upgrade(5, against=3)]
+    assert harness._ledger(taken_back, harness.ROOT) == harness._upgrades(taken_back, DAY) == []
+
+
+@pytest.mark.parametrize(
+    ("status", "change", "today", "said"),
+    [
+        (PLANNED, {"expect": ""}, DAY, '"expect" takes 1 to 160 characters'),
+        (PLANNED, {"expect": "much better"}, DAY, "say with a number what it should do"),
+        (PLANNED, {"look": "soon"}, DAY, "set the day on which we look"),
+        (PLANNED, {}, date(2027, 1, 15), "the day to look at what it did is over"),
+        (UPGRADE, {}, date(2027, 1, 15), "the day to look at what it did is over"),
+        (UPGRADE, {"trial": None}, DAY, "went live without a trial"),
+        (UPGRADE, {"supervisor": f"go {'c' * 12}"}, DAY, "went live without a go from the supervisor"),
+        (KEPT, {}, DAY, "was kept before the day on which we look"),
+        (KEPT, {"saw": ""}, AFTER, '"saw" takes 1 to 160 characters'),
+        (DROPPED, {"saw": ""}, DAY, '"saw" takes 1 to 160 characters'),
+    ],
+)
+def test_an_upgrade_skips_no_step(status, change, today, said):
+    assert any(said in broken for broken in harness._upgrades([line(1, KEPT), upgrade(2, status, **change)], today))
+
+
+def test_there_is_one_upgrade_at_a_time_and_a_live_one_has_a_brain():
+    both = [line(1, KEPT), upgrade(2, UPGRADE), upgrade(3, against=2)]
+    assert harness._upgrades(both, DAY) == ["versions 2 and 3 are both open: one upgrade at a time"]
+    assert harness._upgrades([line(1, KEPT), line(2, PLANNED)], DAY) != []  # without a word on what it should do
+    bare = upgrade(2, brain="")
+    assert harness._ledger([line(1, KEPT), bare], harness.ROOT) == []
+    (broken,) = harness._ledger([line(1, KEPT), bare | {"status": UPGRADE}], harness.ROOT)
+    assert "status or brain is missing" in broken
+
+
+def test_an_upgrade_goes_live_only_with_the_newest_verdict_over_its_trial(monkeypatch):
+    won = {5: ("trial-2", "60", "better"), 7: ("trial-2", "90", "better"), 8: ("trial-3", "90", "worse")}
+    found = [line(1, KEPT), upgrade(2, UPGRADE)]
+    assert harness._tried(found, won) == []
+    for changed, said in (
+        ({7: ("trial-3", "90", "better")}, "run 7 is no trial of this version"),
+        ({9: ("trial-2", "95", "unclear")}, "run 9 is a newer trial than run 7"),
+        ({7: ("trial-2", "90", "unclear")}, "its trial says unclear on 90 questions"),
+        ({7: ("trial-2", "49", "better")}, "its trial says better on 49 questions"),
+    ):
+        (broken,) = harness._tried(found, won | changed)
+        assert said in broken
+    lost = {7: ("trial-2", "90", "worse")}
+    assert harness._tried([line(1, KEPT), upgrade(2, DROPPED)], lost) == []
+    assert harness._tried([line(1, KEPT), upgrade(2)], lost) == []  # it is only planned
+    monkeypatch.setenv("CI", "true")
+    assert harness._tried(found, None) == ["the trials can't be checked without the notes branch"]
+
+
+def test_a_plan_is_not_in_the_bot_yet_and_a_dropped_upgrade_is_out_of_it_again(project):
+    root, write = project
+    now = harness.fingerprint(root)
+    for status in (PLANNED, DROPPED):
+        write(line(1, KEPT, brain=now), upgrade(2, status, brain="d" * 12))
+        assert harness._current(harness.versions(root), root) == []
+    write(line(1, KEPT, brain=now), upgrade(2, UPGRADE, brain="d" * 12))
+    assert "thinks differently than version 2" in harness._current(harness.versions(root), root)[0]
+
+
+def test_what_an_upgrade_should_do_is_written_down_first_and_never_rewritten(project):
+    root, write = project
+
+    def commit(*lines):
+        write(*lines)
+        for words in (("add", "."), ("commit", "-qm", "x")):
+            mail = ["-c", "user.name=x", "-c", "user.email=x@example.com"]
+            subprocess.run(["git", *mail, *words], cwd=root, check=True, capture_output=True)
+
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    plan = {name: value for name, value in upgrade(2).items() if name != "brain"}
+    commit(line(1, KEPT), plan)
+    commit(line(1, KEPT), upgrade(2, UPGRADE))
+    assert harness._unchanged(root) == []
+    commit(line(1, KEPT), upgrade(2, UPGRADE, expect="1 point closer to the price"))
+    assert harness._unchanged(root) == ["version 2: what it should do was rewritten later"]
+    commit(line(1, KEPT), upgrade(2, UPGRADE), upgrade(3, UPGRADE, against=2))
+    assert "version 3 was never planned" in harness._unchanged(root)[-1]
+
+
+def test_the_state_shows_the_upgrade_and_the_quiet_days(project, monkeypatch):
+    root, write = project
+    write(line(1, KEPT, brain=harness.fingerprint(root)), upgrade(2))
+    signed = {3: ("trial-2", "30", "unclear"), 7: ("trial-2", "60", "better")}
+    monkeypatch.setattr(harness, "receipts", lambda root: signed)
+    shown = harness.state(root, DAY)
+    assert shown[1:5] == [
+        "Upgrade on trial: version 2, one thing",
+        "  it should: 3 points closer to the price",
+        "  its trial so far: better on 60 questions; it takes better on 50 to go live",
+        "  on 2027-01-14 we look at what it did, and it is kept or taken back",
+    ]
+    assert shown[5].startswith("Quiet from 2027-01-08 to 2027-01-13: build nothing")
+    assert not any("Quiet" in words for words in harness.state(root, AFTER))
+    monkeypatch.setattr(harness, "receipts", lambda root: None)
+    assert "nothing yet on 0 questions" in harness.state(root, DAY)[3]
+
+
 def test_a_run_is_believed_only_with_its_own_receipt(monkeypatch):
     first = line(1, KEPT, runs={"closed-small": 1})
     kept = line(2, KEPT, brain="b" * 12, runs={"closed-small": 2}, grounds="score")
@@ -172,8 +295,9 @@ def test_receipts_are_read_from_the_names_of_the_notes(project):
     git("init", "-q", "-b", "notes")
     (root / "2027-01-02-closed-real-0123456789ab-better-77.sealed").write_text("x")
     (root / "2026-12-31-replay-53017377281.sealed").write_text("x")
+    (root / "2027-01-05-trial-9-90-better-78.sealed").write_text("x")
     git("add", "."), git("commit", "-qm", "x"), git("update-ref", "refs/remotes/origin/notes", "HEAD")
-    assert harness.receipts(root) == {77: ("closed-real", BRAIN, "better")}
+    assert harness.receipts(root) == {77: ("closed-real", BRAIN, "better"), 78: ("trial-9", "90", "better")}
     # A new brain under the number of an old version shows up in the history of the list.
     assert harness._unchanged(root) == []
     write(line(1, KEPT, brain="c" * 12))
@@ -214,7 +338,7 @@ def test_the_state_is_worked_out_and_the_command_fails_when_a_rule_is_broken(pro
     write(line(1, KEPT), line(2, DROPPED), line(3, brain=brain, runs={"study-small": 7}))
     models = {"a": {"jobs": ["reads"]}, "b": {"jobs": ["reads", "judges"]}, "c": {}}
     (root / "harness" / "team.json").write_text(json.dumps({"models": models}))
-    assert harness.state(root) == [
+    assert harness.state(root, date(2027, 2, 1)) == [
         "Kept: version 1, one thing",
         "Being tested: version 3, one thing",
         "  still to take: study-real, closed-small, closed-real",
@@ -238,7 +362,7 @@ def test_the_harness_can_be_seen_on_a_page(project):
     root, _ = project
     page = harness.shown(root, markdown=True)
     assert page.startswith("## Where the project stands\n\n- Kept: version 1, one thing") and "❌" not in page
-    assert page.count("- ✅ ") == len(harness.rules(root)) == 8
+    assert page.count("- ✅ ") == len(harness.rules(root)) == 9
     (root / "CLAUDE.md").write_text("word " * 999)
     assert "- ❌ The rule book stays short\n  - CLAUDE.md has 999 words" in harness.shown(root, markdown=True)
 

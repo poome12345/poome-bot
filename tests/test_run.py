@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from forecast_bot import cli, notes, run
+from forecast_bot import cli, harness, notes, run
 from forecast_bot.config import Settings
 from forecast_bot.due import Posted
 from forecast_bot.pipeline import Forecast, ForecastError, Member
@@ -196,3 +196,47 @@ def test_a_rehearsal_keeps_the_real_dates_and_what_the_others_said(monkeypatch, 
     rows = sealed[1:]
     assert len(notes.closed_only(rows, NOW)) == 2 and [row["crowd"] for row in rows] == [0.8, 0.8]
     assert rows[0]["exact"]["answer"] == 0.3123 and rows[0]["exact"]["crowd"] == [0.2, 0.8]
+
+
+@pytest.mark.parametrize(("status", "signed"), [(harness.PLANNED, "trial-2-2-unclear"), (harness.UPGRADE, None)])
+def test_a_run_signs_what_the_planned_upgrade_did_in_all_its_trials(tmp_path, monkeypatch, caplog, status, signed):
+    pair = {"old": {"points": 1.0, "expected": 2.0}, "new": {"points": 3.0, "expected": 4.0}}
+    rows = [{"question": n, "trial": pair | {"question": n}} for n in (1, 2)] + [{"question": 3}]
+    monkeypatch.setattr(
+        harness, "versions", lambda: [{"version": 1, "status": "kept"}, {"version": 2, "status": status}]
+    )
+    args = SimpleNamespace(trials=tmp_path / "trials.jsonl", notes=tmp_path / "x.sealed")
+    with caplog.at_level("INFO"):
+        said = cli._tried(args, rows)
+    receipt = tmp_path / "x.receipt"
+    assert (receipt.read_text().strip() if receipt.exists() else None) == signed
+    assert bool(said) == bool(signed) == args.trials.exists()
+    assert ("the trial of version 2: unclear on 2 questions so far" in caplog.text) == bool(signed)
+    assert cli._tried(SimpleNamespace(trials=None, notes=args.notes), rows) == []
+
+
+def test_a_rehearsal_with_a_planned_team_ends_in_a_receipt(tmp_path, monkeypatch):
+    """From the command to the name of the notes: nothing is posted, and the trial counts only the planned team."""
+    asked = [question(question_id=n, post_id=n, crowd=(0.2, 0.8), resolution=None) for n in (1, 2, 3)]
+    team = [Member("team:a", "x", 0.8), Member("team:b", "x", 0.7)]
+    bench = SimpleNamespace(answers=lambda forecaster, q, forecast: team if q.question_id < 3 else [])
+
+    class Bot(FakeForecaster):
+        loop = type("Loop", (), {"research": None, "pool": None})()
+
+    monkeypatch.setattr("forecast_bot.platform.Platform", lambda token: FakePlatform())
+    monkeypatch.setattr(cli, "_open_today", lambda args: asked)
+    monkeypatch.setattr(cli, "build_forecaster", lambda settings, claude: Bot())
+    monkeypatch.setattr("forecast_bot.replay.Blindfold", lambda research: research)
+    monkeypatch.setattr("forecast_bot.bench.Bench.build", lambda *parts: bench)
+    monkeypatch.setattr(harness, "versions", lambda: [{"version": 9, "status": harness.PLANNED}])
+    sealed = []
+    monkeypatch.setattr("forecast_bot.notes.seal", lambda rows, path: sealed.extend(rows))
+    for name, value in (("METACULUS_TOKEN", "t"), ("GEMINI_API_KEY", "k"), ("STATE_DIR", str(tmp_path))):
+        monkeypatch.setenv(name, value)
+    options = ["--bench", "team:a+b", "--trials", str(tmp_path / "t.jsonl"), "--notes", str(tmp_path / "x.sealed")]
+    assert cli.main(["--tournament", "fresh", "run", "--dry-run", "--sample", "3", *options]) == 0
+    assert (tmp_path / "x.receipt").read_text() == "trial-9-2-unclear\n"
+    rows = sorted(sealed[1:], key=lambda row: row["question"])
+    assert [("trial" in row, len(row.get("bench", []))) for row in rows] == [(True, 2), (True, 2), (False, 0)]
+    assert rows[0]["trial"]["new"]["expected"] > rows[0]["trial"]["old"]["expected"]  # 75% is nearer to 80%
