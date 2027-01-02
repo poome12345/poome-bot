@@ -3,7 +3,7 @@
 import pytest
 import requests
 
-from forecast_bot import official
+from forecast_bot import figures, official, series
 
 from .fakes import question
 
@@ -17,7 +17,7 @@ ASKED = {
     "How many jobless claims will be reported on January 7?": ["ICSA"],
     "What will continuing jobless claims be for the week ending December 26, 2026?": ["CCSA"],
     "How many jobs were added to nonfarm payrolls in December 2026?": ["PAYEMS"],
-    "How many private jobs will ADP report in its payroll survey?": [],
+    "How many private jobs will ADP report in its payroll survey?": ["ADPMNUSNERSA"],
     "What will the US unemployment rate be for December 2026?": ["UNRATE"],
     "What will Canada's unemployment rate be for December 2026?": [],
     "Will California's unemployment rate fall below 5%?": [],
@@ -38,15 +38,36 @@ ASKED = {
     "What will the U.S. seasonally adjusted annual rate of privately-owned housing starts be for July 2026?": ["HOUST"],
     "How many job openings will JOLTS report for November?": ["JTSJOL"],
     "What will U.S. consumer sentiment from the University of Michigan be in January?": ["UMCSENT"],
+    "What will the University of Michigan's 1-year inflation expectations be in January?": ["MICH"],
+    "What will Michigan's unemployment rate be for December 2026?": [],
     "What will the Atlanta Fed's GDPNow estimate be on January 9?": ["GDPNOW"],
     "How many people will be impacted by tech layoffs according to TrueUp?": [],
     "What will Japan's 10-year government bond yield be?": [],
+    "Will the Fed cut rates at its January meeting?": ["DFEDTARU"],
+    "What will the effective federal funds rate be on January 5?": ["EFFR"],
+    "Will FedEx raise its rates?": [],
+    "Will Harvard get its federal funds back?": [],
+    "What will the Henry Hub natural gas price be?": ["DHHNGSP"],
+    "Will average gas prices go below $3.50 by January 31?": ["GASREGW"],
+    "Will the next mayor of Taoyuan be from the KMT?": [],
+    "Will Toyota report a profit above 4 trillion yen?": [],
+    "How many yen will a dollar buy on January 8?": ["DEXJPUS"],
+    "Will Vin Diesel star in a new film?": [],
+    "Will Nvidia's rival be added to the S&P 500 in January?": [],
+    "What will the Black unemployment rate be for December 2026?": [],
 }
 
 
 @pytest.mark.parametrize("title", ASKED)
 def test_the_official_series_that_a_question_asks_for_is_found(title):
     assert [name for name, _ in official.wanted(question("numeric", title=title))] == ASKED[title]
+
+
+@pytest.mark.parametrize("one", [*series.SERIES, *figures.FIGURES], ids=lambda one: one.id)
+def test_every_figure_that_the_rounds_ask_about_gets_its_own_series(one):
+    """Their titles were written before these rules, and each of them has one right series."""
+    told = official.wanted(question("numeric", title=f"What will {one.name} be for November 2026?"))
+    assert (one.id, getattr(one, "change", "") or "lin") in told
 
 
 def test_a_series_that_the_question_links_to_comes_first():

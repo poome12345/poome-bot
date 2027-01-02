@@ -3,11 +3,14 @@
 The rules name the series for figures that rounds ask for again and again. A search would offer a popular series
 instead: for the 4-week Treasury bill it puts the 3-month yield first. Where no rule fits there is no figure, because a
 wrong one does more harm than none.
+
+A question from the past gets the values that were public before it opened: FRED keeps every state of its series.
 """
 
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta
 from statistics import quantiles
 
 import requests
@@ -19,6 +22,8 @@ PAGE = "https://fred.stlouisfed.org/series"
 AT_MOST = 2  # series for a question
 SHOWN = 15  # the newest values in full
 TIMEOUT = 20
+# The values of a day were all public at its end in St. Louis, which is six hours after its end in UTC.
+PUBLIC = timedelta(days=1, hours=6)
 HISTORY = {"D": 260, "W": 104, "M": 36, "Q": 20}  # values that show what is usual: one, two, three and five years
 AHEAD = {"D": (1, 5), "W": (1, 2)}  # how many values ahead the usual moves are worked out for
 MADE = {
@@ -36,11 +41,13 @@ _ELSEWHERE = re.compile(
     r"iraq|saudi|egypt|south africa|nigeria|kenya|ghana|ethiopia|india|pakistan|bangladesh|sri lanka|china|chinese|"
     r"hong kong|taiwan|japan|tokyo|korea|vietnam|thai|malaysia|singapore|indonesia|philippin|australia|new zealand|"
     r"sweden|swedish|norw|denmark|danish|finland|finnish|iceland|world|global|oecd|california|texas|florida|illinois|"
-    r"ohio|michigan's|new york's|new york state|new york city|pennsylvania|nevada|arizona|massachusetts|"
-    r"washington state|new jersey|georgia)",
+    r"ohio|(?<!university of )michigan's|new york's|new york state|new york city|pennsylvania|nevada|arizona|"
+    r"massachusetts|washington state|new jersey|georgia)",
     re.IGNORECASE,
 )
 US = True
+_GROUP = r"\b(?:black|african|hispanic|latin|asian|white|youth|teen|women|men|veteran|graduate|prime)"
+_RATE = r"\b{0}\b.*\b(?:dollar|exchange)|\b(?:dollars?|exchange)\b.*\b{0}\b"  # the currency, not an amount in it
 # What the title says, the series, what FRED makes of its values, and whether it has to be about the United States.
 RULES: tuple[tuple[str, str, str, bool], ...] = (
     (r"10[- ]year.*(?:minus|less|spread).*2[- ]year|10y-?2y|2s10s", "T10Y2Y", "lin", False),
@@ -48,7 +55,7 @@ RULES: tuple[tuple[str, str, str, bool], ...] = (
     (r"\b5[- ]year.*breakeven|breakeven.*\b5[- ]year", "T5YIE", "lin", False),
     (r"\bsofr\b|secured overnight financing", "SOFR", "lin", False),
     (r"effective (?:federal|fed) funds|\beffr\b", "EFFR", "lin", False),
-    (r"fed(?:eral)? funds (?:target|rate.*upper)|upper (?:bound|limit).*fed(?:eral)? funds", "DFEDTARU", "lin", False),
+    (r"^(?!.*effective).*\bfed(?:eral)? funds (?:target|rate)|\bfomc\b|\bfed\b.*\brates?\b", "DFEDTARU", "lin", False),
     (r"reverse repo|\brrp\b", "RRPONTSYD", "lin", False),
     (r"treasury general account|\btga\b", "WTREGEN", "lin", False),
     (r"(?:fed|federal reserve)(?:'s)? (?:balance sheet|total assets)|total assets of the fed", "WALCL", "lin", False),
@@ -57,46 +64,61 @@ RULES: tuple[tuple[str, str, str, bool], ...] = (
     (r"high[- ]yield.*(?:spread|oas)|option-adjusted spread", "BAMLH0A0HYM2", "lin", False),
     (r"initial.*claims|^(?!.*(?:continu|insured)).*(?:jobless|unemployment) claims", "ICSA", "lin", US),
     (r"continu(?:ed|ing).*claims|insured unemployment", "CCSA", "lin", US),
-    (r"^(?!.*\badp\b).*(?:non-?farm|payroll)", "PAYEMS", "chg", US),
+    (r"^(?!.*\b(?:adp|manufactur|federal|government|private)).*(?:non-?farm|payroll)", "PAYEMS", "chg", US),
+    (r"\badp\b.*\b(?:jobs|employment|payroll)|\b(?:jobs|employment|payroll).*\badp\b", "ADPMNUSNERSA", "chg", US),
+    (r"manufacturing (?:jobs|employment|payroll)", "MANEMP", "chg", US),
+    (r"federal (?:government )?(?:jobs|employment|payroll|workforce)", "CES9091000001", "chg", US),
     (r"\bu-?6\b", "U6RATE", "lin", US),
-    (r"unemployment rate", "UNRATE", "lin", US),
-    (r"participation rate", "CIVPART", "lin", US),
+    (rf"^(?!.*{_GROUP}).*unemployment rate", "UNRATE", "lin", US),
+    (rf"^(?!.*{_GROUP}).*labor.*participation rate", "CIVPART", "lin", US),
     (r"job openings|\bjolts\b", "JTSJOL", "lin", US),
+    (r"average hourly earnings", "CES0500000003", "lin", US),
     (r"average hourly earnings", "CES0500000003", "pch", US),
+    (r"average workweek|average weekly hours", "AWHAETP", "lin", US),
     (r"gdpnow", "GDPNOW", "lin", False),
     (r"\bgdp\b|gross domestic product", "A191RL1Q225SBEA", "lin", US),
-    (r"retail sales", "RSAFS", "pch", US),
+    (r"retail (?:and food services? )?sales", "RSAFS", "pch", US),
     (r"industrial production", "INDPRO", "pch", US),
+    (r"capacity utili[sz]ation", "TCU", "lin", US),
     (r"durable goods", "DGORDER", "pch", US),
     (r"housing starts", "HOUST", "lin", US),
     (r"building permits", "PERMIT", "lin", US),
-    (r"new (?:single-family )?home sales|new home.*sold", "HSN1F", "lin", US),
+    (r"new (?:single-family )?home sales|new home.*sold|sales of new (?:single-family )?homes", "HSN1F", "lin", US),
+    (r"existing[- ]home sales|sales of existing homes", "EXHOSLUSM495S", "lin", US),
+    (r"case[- ]shiller", "CSUSHPINSA", "pc1", US),
+    (r"\b(?:total|light|domestic|u\.?s\.?)[- ](?:light[- ])?vehicle sales", "TOTALSA", "lin", US),
     (r"trade (?:deficit|balance|gap)", "BOPGSTB", "lin", US),
+    (r"(?:budget|treasury'?s?|government'?s?) (?:deficit|surplus)", "MTSDS133FMS", "lin", US),
+    (r"saving rate", "PSAVERT", "lin", US),
     (r"consumer sentiment", "UMCSENT", "lin", US),
+    (r"michigan.*inflation expectation|inflation expectation.*michigan", "MICH", "lin", US),
+    (r"philadelphia fed|philly fed", "GACDFSA066MSFRBPHI", "lin", US),
+    (r"empire state.*(?:index|survey|manufactur)", "GACDISA066MSFRBNY", "lin", US),
     (r"\bm2\b", "M2SL", "lin", US),
     (r"financial conditions index|\bnfci\b", "NFCI", "lin", False),
     (r"financial stress index", "STLFSI4", "lin", False),
     (r"\bwti\b|west texas", "DCOILWTICO", "lin", False),
     (r"\bbrent\b", "DCOILBRENTEU", "lin", False),
     (r"henry hub|natural gas.*(?:spot|price)", "DHHNGSP", "lin", US),
-    (r"diesel", "GASDESW", "lin", US),
-    (r"gasoline|\bgas price|price of (?:regular )?gas\b", "GASREGW", "lin", US),
-    (r"s&p ?500|s&amp;p ?500|\bspx\b", "SP500", "lin", False),
+    (r"\bdiesel\b.*\b(?:price|cost|gallon)|\b(?:price|cost)s?\b.*\bdiesel\b", "GASDESW", "lin", US),
+    (r"gasoline|^(?!.*natural gas).*(?:\bgas price|price of (?:regular )?gas\b)", "GASREGW", "lin", US),
+    (r"^(?!.*\b(?:join|add|inclu|replac|remov)).*(?:s&(?:amp;)?p ?500|\bspx\b)", "SP500", "lin", False),
     (r"nasdaq[- ]100|\bndx\b", "NASDAQ100", "lin", False),
     (r"nasdaq composite", "NASDAQCOM", "lin", False),
     (r"dow jones industrial|\bdjia\b", "DJIA", "lin", False),
     (r"\bvix\b|volatility index", "VIXCLS", "lin", False),
     (r"nikkei", "NIKKEI225", "lin", False),
+    (r"broad.*dollar index", "DTWEXBGS", "lin", False),
     (r"\bbitcoin\b|\bbtc\b", "CBBTCUSD", "lin", False),
-    (r"\bethereum\b|\bether\b|\beth\b", "CBETHUSD", "lin", False),
-    (r"eur/?usd|euro.*(?:exchange rate|dollar)|dollars? per euro", "DEXUSEU", "lin", False),
-    (r"usd/?jpy|\byen\b", "DEXJPUS", "lin", False),
+    (r"\bethereum\b|\bether\b|\beth\b(?! zurich)", "CBETHUSD", "lin", False),
+    (rf"eur/?usd|{_RATE.format('euro')}", "DEXUSEU", "lin", False),
+    (rf"usd/?jpy|{_RATE.format('yen')}", "DEXJPUS", "lin", False),
     (r"usd/?cad|canadian dollar", "DEXCAUS", "lin", False),
     (r"gbp/?usd|pound sterling|british pound", "DEXUSUK", "lin", False),
-    (r"usd/?cny|yuan|renminbi", "DEXCHUS", "lin", False),
+    (rf"usd/?cny|{_RATE.format('(?:yuan|renminbi)')}", "DEXCHUS", "lin", False),
     (r"usd/?mxn|mexican peso", "DEXMXUS", "lin", False),
     (r"usd/?inr|indian rupee", "DEXINUS", "lin", False),
-    (r"usd/?brl|brazilian real", "DEXBZUS", "lin", False),
+    (r"usd/?brl|brazilian real\b", "DEXBZUS", "lin", False),
     (r"price.*\beggs?\b|\beggs?\b.*price", "APU0000708111", "lin", US),
     (r"price.*\bmilk\b|\bmilk\b.*price", "APU0000709112", "lin", US),
     (r"price.*ground beef|ground beef.*price", "APU0000703112", "lin", US),
@@ -119,7 +141,8 @@ _YEARLY = re.compile(
     r"12[- ]month|twelve[- ]month|year[- ](?:over|on)[- ]year|\byoy\b|annual|y/y|from a year", re.IGNORECASE
 )
 _MONTHLY = re.compile(
-    r"month[- ](?:over|on)[- ]month|\bmom\b|monthly|m/m|from the (?:previous|prior) month", re.IGNORECASE
+    r"month[- ](?:over|on)[- ]month|\bmom\b|monthly|m/m|from the (?:previous|prior) month|from the month before",
+    re.IGNORECASE,
 )
 
 
@@ -164,12 +187,14 @@ def _inflation(title: str) -> list[tuple[str, str]]:
     return [yearly] if _YEARLY.search(title) else [yearly, monthly]
 
 
-def read(session: requests.Session, key: str, question: Question) -> list[tuple[str, str, str, str]]:
+def read(
+    session: requests.Session, key: str, question: Question, as_of: datetime | None = None
+) -> list[tuple[str, str, str, str]]:
     """Title, address, day of the newest value, and text for each series. One that fails doesn't cost the other."""
     found, failed = [], None
     for name, made in wanted(question):
         try:
-            found.append(_figure(session, key, name, made))
+            found.append(_figure(session, key, name, made, as_of))
         except (requests.RequestException, KeyError, IndexError, ValueError) as error:
             failed = error
     if failed is not None and not found:
@@ -177,11 +202,15 @@ def read(session: requests.Session, key: str, question: Question) -> list[tuple[
     return found
 
 
-def _figure(session: requests.Session, key: str, name: str, made: str) -> tuple[str, str, str, str]:
+def _figure(
+    session: requests.Session, key: str, name: str, made: str, as_of: datetime | None = None
+) -> tuple[str, str, str, str]:
     about = _get(session, key, "series", series_id=name)["seriess"][0]
     beat = about.get("frequency_short", "M")
     count = HISTORY.get(beat, 36)
     asked = {"series_id": name, "units": made, "sort_order": "desc", "limit": count + 40}  # holidays have no value
+    if as_of is not None:
+        asked["realtime_start"] = asked["realtime_end"] = f"{as_of - PUBLIC:%Y-%m-%d}"
     rows = _get(session, key, "series/observations", **asked)["observations"]
     values = [(row["date"], float(row["value"])) for row in rows if row["value"] not in ("", ".")][:count]
     shown = "; ".join(f"{day} {value:,.10g}" for day, value in values[:SHOWN])
