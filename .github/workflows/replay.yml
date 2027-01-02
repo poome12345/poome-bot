@@ -136,10 +136,12 @@ jobs:
           BINARY_SHRINK: ${{ vars.BINARY_SHRINK }}
           RUN_BUDGET_MINUTES: ${{ vars.RUN_BUDGET_MINUTES }}
         run: |
+          if [ "$ROUNDS" != "official" ]; then unset FRED_API_KEY; fi # not in the live bot until its owner has read the terms
           if [ "$DRY_RUN" = "true" ]; then
             if [ "$ROUNDS" = "official" ]; then exec python dev/official_check.py; fi # does FRED still have our series?
             if [ "$ASK_CLAUDE" != "true" ]; then export CLAUDE_LEVEL=0; fi
             if [ "$ROUNDS" != "study" ]; then export TOURNAMENTS="$ROUNDS"; fi # otherwise the practice area
+            if [ "$LIST_ONLY$ROUNDS" = "truefresh" ]; then exec python -m forecast_bot run --dry-run --sample "$COUNT" --limit 0; fi
             if [ "$LIST_ONLY" = "true" ]; then exec python dev/fields.py "${TOURNAMENTS:-bot-testing-area}"; fi
             python -m forecast_bot run --dry-run --sample "$COUNT" --limit "$COUNT" --skip "$SKIP" --notes scores.sealed
             exit

@@ -77,7 +77,8 @@ def test_secrets_go_only_where_they_are_needed():
     live, replay = ("forecast", "Forecast"), ("replay", "Replay")
     assert where.pop("CLAUDE_CODE_OAUTH_TOKEN") == {live, replay, ("plan-test", "Plan test")}
     assert where.pop("METACULUS_TOKEN") == {live, replay, ("forecast", "Count the questions that are due")}
-    assert all(places == {live, replay} for places in where.values()) and len(where) == 5
+    assert where.pop("FRED_API_KEY") == {replay}  # for its check alone, until the owner has read FRED's terms
+    assert all(places == {live, replay} for places in where.values()) and len(where) == 4
     for name, text in TEXTS.items():  # and never outside a step's own settings
         assert text.count("secrets.") == sum(str(step.get("env")).count("secrets.") for _, step in steps(FLOWS[name]))
 
@@ -111,7 +112,7 @@ def test_a_replay_never_runs_next_to_a_forecast_and_asks_claude_only_when_told_t
     assert named["Save the bot's memory"]["if"] == "always() && steps.begin.outcome == 'success'"
     assert named["Replay"]["env"]["CLAUDE_STATE_READY"] == "${{ steps.begin.outputs.ready }}"
     script = named["Replay"]["run"]
-    assert script.count("forecast_bot run") == script.count("python -m forecast_bot run --dry-run") == 1
+    assert script.count("forecast_bot run") == script.count("python -m forecast_bot run --dry-run") == 2
     assert 'if [ "$ASK_CLAUDE" != "true" ]; then export CLAUDE_LEVEL=0; fi' in script.split("forecast_bot run")[0]
     before, after = script.split("unset ASKNEWS_CLIENT_ID ASKNEWS_SECRET")  # its credits belong to the real rounds
     assert "forecast_bot run --dry-run" in before and "forecast_bot replay" in after and "forecast_bot draw" in after
@@ -297,6 +298,17 @@ def test_two_bootcamps_start_a_day_one_after_the_other_until_all_are_done(github
     assert starts("2027-01-02 12:00 UTC", run(0, first), run(1, second)) == []  # this day's requests are used
     assert starts("2027-01-03 07:50 UTC", run(0, first), run(1, second)) == []  # still the same day for the free models
     assert starts("2027-01-03 08:10 UTC", run(0, first), run(1, second)) == [2]
+    fresh = "api -X POST repos/o/r/actions/workflows/replay.yml/dispatches -f ref=main -f inputs[rounds]=fresh "
+    fresh += "-f inputs[count]=30 -F inputs[dry_run]=true"
+    both = [run(2, "2027-01-03T08:07:00Z"), run(3, "2027-01-03T09:37:00Z")]
+    once = {**run(0, "2027-01-03T10:30:00Z"), "display_title": "fresh, pass 1, at most 30, any"}
+    for now, runs, count in (
+        ("2027-01-02 12:00 UTC", [run(0, first), run(1, second)], 0),
+        ("2027-01-03 10:30 UTC", both[:1], 0),
+        ("2027-01-03 10:30 UTC", both, 1),  # the whole bot on questions of today, after the bootcamps of the day
+        ("2027-01-03 12:00 UTC", [*both, once], 0),
+    ):
+        assert github("watchdog", "bootcamp", runs=runs, start=fresh, NOW=now)[2] == count
     by_hand = {**run(0, second), "display_title": "bootcamp-1, pass 1, at most 30, own"}
     assert starts("2027-01-02 17:00 UTC", run(0, first), by_hand) == [1]  # a test by hand is no bootcamp
     assert starts("2027-01-06 08:10 UTC", *(run(at, first) for at in range(6))) == []

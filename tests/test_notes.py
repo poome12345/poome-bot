@@ -1,3 +1,4 @@
+import json
 import shutil
 import subprocess
 from datetime import timedelta
@@ -5,9 +6,10 @@ from datetime import timedelta
 import pytest
 
 from forecast_bot import notes
+from forecast_bot.facts import Fact
 from forecast_bot.loop import Member, Study
 from forecast_bot.pipeline import Forecast
-from forecast_bot.research import PAGE, Source
+from forecast_bot.research import NAMED, PAGE, RESULT, SERIES, Source
 
 from .fakes import NOW, question
 
@@ -49,6 +51,17 @@ def test_notes_open_with_the_key_and_with_nothing_else(tmp_path, keys):
     assert notes.unseal(path, key, certificate) == [row, row]
     with pytest.raises(notes.SealError):
         notes.unseal(path, tmp_path / "missing.key", certificate)
+
+
+@pytest.mark.parametrize("kind", [SERIES, NAMED, PAGE, RESULT])
+def test_content_of_fred_is_never_stored(kind):
+    """Its terms forbid it, and these notes stay for 90 days and longer."""
+    told, page = forecast(), "https://fred.stlouisfed.org/series/SOFR"
+    told.study.sources.append(Source(kind, "FRED series SOFR", page, "2026-12-04", "Newest first: 2026-12-03 3.97"))
+    told.study.facts = [Fact("SOFR is 3.97%.", "2026-12-03 3.97", "2026-12-04", page), Fact("It rains.")]
+    row = notes.note(question(), told)
+    assert "3.97" not in json.dumps(row) and row["sources"][1]["title"] == "FRED series SOFR"
+    assert row["sources"][0]["text"] and "It rains." in row["facts"][1]
 
 
 def test_without_a_certificate_nothing_is_written(tmp_path):

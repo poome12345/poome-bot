@@ -18,12 +18,14 @@ from forecast_bot import numeric
 from forecast_bot.logs import SafeError, scrub
 from forecast_bot.pipeline import Forecast
 from forecast_bot.questions import BINARY, MULTIPLE_CHOICE, Question, parse_time
+from forecast_bot.research import SERIES, Source
 
 CERTIFICATE = Path(__file__).with_name("notes.crt")
 SOURCES = 60
 SOURCE_CHARS = 1500
 SAID_CHARS = 4000
 RULES_CHARS = 2500
+NOT_KEPT = "(values from FRED, which may not be stored)"
 
 
 class SealError(SafeError):
@@ -88,13 +90,13 @@ def note(question: Question, forecast: Forecast, secrets: tuple[str, ...] = ()) 
         "outcomes": question.outcomes_text(),
         "outside_view": forecast.outside_view,
         "yes_means": noted("yes_means", ""),
-        "facts": [fact.line(today) if today else fact.line() for fact in noted("facts", [])],
+        "facts": [_kept(fact.line(today) if today else fact.line()) for fact in noted("facts", [])],
         "checks": dict(noted("checks", {})),
         "sums": noted("sums", ""),
         "looked_up": list(noted("looked_up", [])),
         "draft": compact(question, draft.value) if draft else None,
         "sources": [
-            {"kind": s.kind, "title": s.title, "url": s.url, "date": s.date, "text": s.text[:SOURCE_CHARS]}
+            {"kind": s.kind, "title": s.title, "url": s.url, "date": s.date, "text": _kept(s.text[:SOURCE_CHARS], s)}
             for s in sources[:SOURCES]
         ],
         "members": [
@@ -106,6 +108,12 @@ def note(question: Question, forecast: Forecast, secrets: tuple[str, ...] = ()) 
         "crowd": compact(question, crowd_value(question)),
         "exact": exact(question, forecast),
     }
+
+
+def _kept(text: str, source: Source | None = None) -> str:
+    """The text, unless it comes from FRED, whose terms forbid to store its content. A model may still cite a figure."""
+    there = f"{source.kind} {source.url}" if source else text
+    return NOT_KEPT if SERIES in there or "stlouisfed.org" in there else text
 
 
 def about_run(report: list[str], claude, now: datetime) -> dict:
