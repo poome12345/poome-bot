@@ -145,6 +145,11 @@ box. Nothing is posted. Name a tournament such as `minibench` for its closed que
 rules only to bots that forecast them in time, so this works for rounds the bot took part in. With `list_only` ticked too,
 the run only says which parts of the questions Metaculus sends.
 
+After a `;` under `models` you can name judges on trial, for example
+`gemini-3.5-flash-lite,gemini-3.1-flash-lite;gemini-helium,claude-sonnet-5-6:medium`. They answer from the same facts for
+one request each. The notes keep what they said, and the forecast ignores it. `harness/team.json` lists every model that
+could get a job.
+
 `fresh` under `rounds`, with `dry_run` ticked, is a rehearsal with a yardstick. It takes questions that are open on Kalshi
 today, half of them for a number. Nobody knows their answers yet, so the bot searches as it does in a round, except that it
 sees no page that quotes a betting market. How far its forecasts are from the prices tells at once how good they are. Only

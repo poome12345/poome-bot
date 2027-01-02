@@ -53,6 +53,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--sample", type=int, default=0, help="with --dry-run: this many questions, as if new")
     run.add_argument("--skip", type=int, default=0, help="with --sample: leave out this many of the newest first")
     run.add_argument("--notes", type=Path, help="write encrypted notes here: what the bot read and thought")
+    run.add_argument("--bench", default="", help="with --sample: models that judge the same facts on trial")
     run.set_defaults(command=_run)
 
     again = commands.add_parser("replay", help="forecast closed questions of past rounds as if they were new")
@@ -65,6 +66,7 @@ def _parser() -> argparse.ArgumentParser:
     again.add_argument("--cache", type=Path, help="folder that keeps every answer and all research")
     again.add_argument("--notes", type=Path, help="write the encrypted scores and notes here")
     again.add_argument("--list", action="store_true", help="only say how many questions there are")
+    again.add_argument("--bench", default="", help="models that judge the same facts on trial, without a say")
     again.set_defaults(command=_replay)
 
     read = commands.add_parser("notes", help="read encrypted notes about closed questions with your key")
@@ -251,9 +253,12 @@ def _run(args, settings: Settings) -> int:
 
         forecaster.loop.research = Blindfold(forecaster.loop.research)
 
+    bench = _bench(args.bench if args.sample else "", settings, claude)
+
     def keep(forecast) -> None:
+        tried = bench.answers(forecaster, forecast.question, forecast) if bench else []
         forecast.question = real.get(forecast.question.question_id, forecast.question)  # with its real dates
-        kept.append(forecast)
+        kept.append((forecast, tried))
 
     due = questions[: args.limit]
     outcomes = forecast_all(settings, platform, forecaster, due, posted, now, args.out, args.dry_run, keep)
@@ -281,12 +286,26 @@ def _report(forecaster) -> list[str]:
     return [line for part in parts if hasattr(part, "report") for line in part.report()]
 
 
-def _seal(forecasts: list, path: Path, settings: Settings, report: list[str], claude) -> None:
+def _bench(names: str, settings: Settings, claude, cache_dir: Path | None = None):
+    """Judges on trial, if a test names some. A real round never does."""
+    if not names:
+        return None
+    from forecast_bot.bench import Bench
+
+    return Bench.build(names, settings, claude, cache_dir)
+
+
+def _seal(kept: list, path: Path, settings: Settings, report: list[str], claude) -> None:
     """Keep what the bot read and thought, encrypted. Failing at this never fails the run."""
     from forecast_bot.notes import about_run, note, seal
 
     try:
-        rows = [note(forecast.question, forecast, settings.secrets) for forecast in forecasts]
+        rows = [note(forecast.question, forecast, settings.secrets) for forecast, _ in kept]
+        for row, (forecast, tried) in zip(rows, kept, strict=True):
+            if tried:
+                from forecast_bot import replay
+
+                row["bench"] = replay.tried(forecast.question, tried, settings)
         seal([about_run(report, claude, now()), *rows], path)
     except Exception as error:
         log.warning("no notes were kept: %s", logs.describe(error))
@@ -357,7 +376,8 @@ def _replay(args, settings: Settings) -> int:
         forecaster.claude_in_replays = True
         if args.cache:
             forecaster.claude = replay.KeptClaude(claude, args.cache / "claude.jsonl")
-    rows = replay.replay(questions, forecaster, settings, now, args.minutes)
+    bench = _bench(args.bench, settings, claude, args.cache)
+    rows = replay.replay(questions, forecaster, settings, now, args.minutes, bench)
     report = [*_report(forecaster), *(sorted(claude.guard.notes) if claude else [])]
     for line in report:
         log.info(line)

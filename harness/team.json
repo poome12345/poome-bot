@@ -51,27 +51,27 @@
   },
   "gemini-helium": {
    "jobs": [],
-   "note": "free since December 18, 2026, 20 requests a day; being tried as a judge",
+   "note": "free since December 18, 2026, about 17 answers a day; on trial as a judge (forecast_bot/bench.py)",
    "decide": "2027-01-09"
   },
   "gemini-4-hydrogen": {
    "jobs": [],
-   "note": "free; being tried as a judge",
-   "decide": "2027-01-09"
+   "note": "its free plan gave one answer on January 2, 2027, so it can't have a job yet",
+   "decide": "2027-02-01"
   },
   "gemini-3.6-flash": {
    "jobs": [],
-   "note": "free; being tried as a judge",
-   "decide": "2027-01-09"
+   "note": "its free plan gave two answers on January 2, 2027, so it can't have a job yet",
+   "decide": "2027-02-01"
   },
   "claude-sonnet-5-6": {
    "jobs": [],
-   "note": "half the price of Opus; on Metaculus's list its older brother is level with the free Gemini Flash",
+   "note": "half the price of Opus; Sonnet 5 stands below the free Gemini Flash on Metaculus's list, so it has to win a trial first",
    "decide": "2027-01-25"
   },
   "claude-haiku-5-5": {
    "jobs": [],
-   "note": "a fortieth of the price of Opus; a stand-in for Opus if the owner allows it past the brake",
+   "note": "a fortieth of the price of Opus; could stand in for Opus past the brake, if the owner allows it",
    "decide": "2027-01-25"
   }
  }

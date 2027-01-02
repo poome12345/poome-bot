@@ -84,12 +84,20 @@ def scored(question: Question, forecast: Forecast, settings: Settings) -> dict:
     }
 
 
+def tried(question: Question, members: list, settings: Settings) -> list[dict]:
+    """What the judges on the bench said, with points if the answer is known."""
+    values = [(member.model, combine(question, [member.value], settings)) for member in members]
+    known = question.resolution not in (None, "annulled", "ambiguous")
+    return [{"model": m, "exact": v, "points": points(question, v) if known else None} for m, v in values]
+
+
 def replay(
     questions: list[Question],
     forecaster: Forecaster,
     settings: Settings,
     clock: Callable[[], datetime],
     minutes: float,
+    bench=None,
 ) -> list[dict]:
     """Forecast each question as of the moment it opened. The log says what happened, and never a number."""
     stop_at = clock() + timedelta(minutes=minutes)
@@ -99,7 +107,10 @@ def replay(
             log.info("question %d: left for another time", question.question_id)
             return None
         try:
-            row = scored(question, forecaster.forecast(question, as_of=question.open_time), settings)
+            forecast = forecaster.forecast(question, as_of=question.open_time)
+            row = scored(question, forecast, settings)
+            if bench:
+                row["bench"] = tried(question, bench.answers(forecaster, question, forecast), settings)
         except Exception as error:  # one question failing must not stop the others
             log.warning("question %d could not be replayed: %s", question.question_id, describe(error))
             return None

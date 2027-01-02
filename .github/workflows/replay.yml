@@ -16,7 +16,7 @@ on:
         description: How many of the fixed order to leave out first
         default: "0"
       models:
-        description: Free models, best first, or "own" for the bot's own list. The same every time, or two versions can't be compared
+        description: Free models, best first, or "own" for the bot's own list. After a ; judges on trial, such as gemini-helium,claude-sonnet-5-6:medium
         default: gemini-3.5-flash-lite,gemini-3.1-flash-lite
       pass:
         description: 1 keeps the answers it already has. 2, 3 and so on ask everything anew, to see how much answers move
@@ -137,13 +137,18 @@ jobs:
           RUN_BUDGET_MINUTES: ${{ vars.RUN_BUDGET_MINUTES }}
         run: |
           if [ "$ROUNDS" != "official" ]; then unset FRED_API_KEY; fi # not in the live bot until its owner has read the terms
+          bench="" # other judges for the same facts, noted and never counted (forecast_bot/bench.py)
+          case "$MODELS" in *";"*) bench="${MODELS#*;}" MODELS="${MODELS%%;*}" ;; esac
           if [ "$DRY_RUN" = "true" ]; then
             if [ "$ROUNDS" = "official" ]; then exec python dev/official_check.py; fi # does FRED still have our series?
             if [ "$ASK_CLAUDE" != "true" ]; then export CLAUDE_LEVEL=0; fi
             if [ "$ROUNDS" != "study" ]; then export TOURNAMENTS="$ROUNDS"; fi # otherwise the practice area
             if [ "$LIST_ONLY$ROUNDS" = "truefresh" ]; then exec python -m forecast_bot run --dry-run --sample "$COUNT" --limit 0; fi
             if [ "$LIST_ONLY" = "true" ]; then exec python dev/fields.py "${TOURNAMENTS:-bot-testing-area}"; fi
-            python -m forecast_bot run --dry-run --sample "$COUNT" --limit "$COUNT" --skip "$SKIP" --notes scores.sealed
+            if [ "$ROUNDS" = "fresh" ] && [ "$MODELS" != "own" ]; then
+              export GEMINI_MODEL="${MODELS%%,*}" GEMINI_FALLBACK_MODELS="${MODELS#*,}"
+            fi
+            python -m forecast_bot run --dry-run --sample "$COUNT" --limit "$COUNT" --skip "$SKIP" --bench "$bench" --notes scores.sealed
             exit
           fi
           unset ASKNEWS_CLIENT_ID ASKNEWS_SECRET # a test of 100 questions would use up a month's credits
@@ -156,7 +161,7 @@ jobs:
           fi
           cache=.replay
           if [ "$PASS" != "1" ]; then cache=".replay/pass-$PASS"; fi
-          options=(--rounds "$ROUNDS" --count "$COUNT" --skip "$SKIP" --minutes 80 --cache "$cache" --notes scores.sealed)
+          options=(--rounds "$ROUNDS" --count "$COUNT" --skip "$SKIP" --minutes 80 --cache "$cache" --notes scores.sealed --bench "$bench")
           if [ "$ASK_CLAUDE" = "true" ]; then options+=(--with-claude); fi
           if [ "$LIST_ONLY" = "true" ]; then options+=(--list); fi
           python -m forecast_bot replay "${options[@]}"

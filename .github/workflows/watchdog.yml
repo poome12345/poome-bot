@@ -79,15 +79,24 @@ jobs:
             echo "One is running, or this day had enough of them."
             exit 0
           fi
-          if [ "$done_today" -ge 2 ]; then
-            # On January 3 the whole bot then meets 30 questions that are open on Kalshi that day.
-            if [ "$day" = 2027-01-03 ] && ! jq -e 'any(.display_title | startswith("fresh"))' <<< "$today" > /dev/null; then
-              gh api -X POST "$replay/dispatches" -f ref=main -f "inputs[rounds]=fresh" -f "inputs[count]=30" \
-                -F "inputs[dry_run]=true"
-              echo "Started: a fresh round"
-              exit 0
+          trial() { # once a day, four stronger free models judge 20 or 30 questions on trial (forecast_bot/bench.py)
+            if jq -e 'any(.display_title | contains(";"))' <<< "$today" > /dev/null; then
+              echo "This day's requests are used."
+              return
             fi
-            echo "This day's requests are used."
+            case "$day" in
+              2027-01-03) set -- fresh 30 0 "$one" true ;; # the whole bot on questions that are open on Kalshi today
+              2027-01-04) set -- bootcamp-1 20 20 "$one" false ;; # on facts that are there already
+              2027-01-05) set -- bootcamp-2 20 0 "$two" false ;;
+              *) echo "All bootcamps and trials are done." && return ;;
+            esac
+            judges=gemini-helium,gemini-3.8-flash,gemini-3-flash-preview,gemini-3.5-flash
+            gh api -X POST "$replay/dispatches" -f ref=main -f "inputs[rounds]=$1" -f "inputs[count]=$2" \
+              -f "inputs[skip]=$3" -f "inputs[models]=$4;$judges" -F "inputs[dry_run]=$5"
+            echo "Started a trial of judges: $1"
+          }
+          if [ "$done_today" -ge 2 ]; then
+            trial
             exit 0
           fi
           # The second time each question gets the other reader, which also shows how much the answers move.
@@ -102,4 +111,4 @@ jobs:
             echo "Started: $title"
             exit 0
           done
-          echo "All bootcamps are done."
+          trial
