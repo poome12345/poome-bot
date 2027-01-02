@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       rounds:
-        description: study or closed (the two halves of the exam), bootcamp-1, polymarket-2026-11-24, numbers-2026-11-24, or a tournament
+        description: study or closed (the two halves of the exam), bootcamp-1, polymarket-2026-11-24, numbers-2026-11-24, a tournament, or with dry_run fresh
         default: study
       count:
         description: How many questions at most

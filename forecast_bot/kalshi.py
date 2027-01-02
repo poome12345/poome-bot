@@ -10,6 +10,9 @@ likely the market found each size.
 
 Which questions fit is decided by the day on which a market was expected to end, never by the day on which it did. One
 that ended early did so because something had happened, and that would give the answer away.
+
+`fresh` asks about what is open today. Nobody knows these answers yet, so the bot can search as it does in a round. How
+far its forecast is from the price tells at once how good it is, and two versions can be compared without any outcome.
 """
 
 from __future__ import annotations
@@ -57,6 +60,7 @@ MARGIN = 0.5  # the range of a number goes so much of the steps' width beyond th
 TRIES = 5  # markets of one event whose price is looked at
 MOST_ALIKE = 4  # questions about one thing, such as the prizes of one evening
 FROM_ONE_EVENT = {"weather": 3}  # questions; weather has few events, but each of them asks about many cities
+MIX = {NUMBER: 3, YES_NO: 2, CHOICE: 1}  # of each topic, because about half of a real round asks for a number
 
 
 def yes_no(session: requests.Session, ticker: str, market: str, moment: datetime) -> Question | None:
@@ -81,11 +85,37 @@ def number(session: requests.Session, ticker: str, moment: datetime) -> Question
     return _steps(event, able, _prices(session, able, moment), moment)
 
 
-def draw(session: requests.Session, moments: list[datetime], sizes: dict[str, int]) -> dict[str, list[list[str]]]:
+def fresh(session: requests.Session, moment: datetime, count: int) -> list[Question]:
+    """Questions that are open at this moment: the first of each kind, then the second of each, and so on."""
+    sizes = {f"{form}, {topic}": size for form, size in MIX.items() for topic in sorted(set(TOPICS.values()))}
+    drawn = draw(session, [moment], sizes, decided=False)
+    places = sorted((at, place, kind) for place, kind in enumerate(drawn) for at in range(len(drawn[kind])))
+    found = []
+    for at, _, kind in places:
+        _, ticker, *market = drawn[kind][at]
+        event, markets = _event(session, ticker)
+        able = [one for one in _open_then(markets, moment, decided=False) if not market or one["ticker"] in market]
+        prices = _prices(session, able, moment)
+        if market:
+            question = _asked(event, able[0], prices[market[0]], moment) if prices else None
+        else:
+            question = (_options if kind.startswith(CHOICE) else _steps)(event, able, prices, moment, decided=False)
+        if question:
+            named = f"fresh: {kind}, round {moment:%Y-%m-%d}"
+            found.append(replace(question, resolve_time=question.close_time, tournament=named))
+        if len(found) == count:
+            break
+    log.info("fresh: %d questions of %d kinds", len(found), len({question.tournament for question in found}))
+    return found
+
+
+def draw(
+    session: requests.Session, moments: list[datetime], sizes: dict[str, int], decided: bool = True
+) -> dict[str, list[list[str]]]:
     """For each kind the day and the tickers of fitting questions, in a mixed order that nobody chose.
 
     `sizes` says how many of each kind are wanted, for example {"yes/no, weather": 20}. An event is asked as it stood
-    at one of the moments, as near to ten days before its end as it was open.
+    at one of the moments, as near to ten days before its end as it was open. With `decided` its outcome is known.
     """
     topics = {one["ticker"]: topic for name, topic in TOPICS.items() for one in _series(session, name)}
     listed: dict[str, list[str]] = {}
@@ -101,7 +131,7 @@ def draw(session: requests.Session, moments: list[datetime], sizes: dict[str, in
         for event, markets in _with_markets(session, sorted(set(tickers), key=_lot)):
             if all(len(found[form]) >= size for form, size in wanted.items()):
                 break
-            fits = [(moment, able) for moment in moments if (able := _open_then(markets, moment))]
+            fits = [(moment, able) for moment in moments if (able := _open_then(markets, moment, decided))]
             moment, able = min(fits, key=lambda pair: abs(_end(pair[1]) - pair[0] - AHEAD), default=(moments[0], []))
             if not able or sum(_volume(one) for one in able) < SMALLEST_VOLUME:
                 why["hardly traded" if able else "not open then, or due at another time"] += 1
@@ -110,7 +140,7 @@ def draw(session: requests.Session, moments: list[datetime], sizes: dict[str, in
             if sum(len(words & other) >= SHARED_WORDS for other in seen) >= MOST_ALIKE:
                 why["too much like two others"] += 1
                 continue
-            form, new = _fitting(session, event, able, moment, wanted, found, FROM_ONE_EVENT.get(topic, 1))
+            form, new = _fitting(session, event, able, moment, wanted, found, FROM_ONE_EVENT.get(topic, 1), decided)
             if new:
                 found[form] += [[f"{moment:%Y-%m-%d}", *tickers_of] for tickers_of in new]
                 seen.append(words)
@@ -126,7 +156,7 @@ def draw(session: requests.Session, moments: list[datetime], sizes: dict[str, in
     return drawn
 
 
-def _fitting(session, event, able, moment, wanted, found, most: int) -> tuple[str, list[list[str]]]:
+def _fitting(session, event, able, moment, wanted, found, most: int, decided: bool) -> tuple[str, list[list[str]]]:
     """What an event gives, by lot and not by eye: itself as a number or a choice, or some of its markets.
 
     Without anything it says why.
@@ -137,10 +167,10 @@ def _fitting(session, event, able, moment, wanted, found, most: int) -> tuple[st
         if CHOICE not in open_to:
             return "enough choices", []
         prices = _prices(session, able, moment)
-        return (CHOICE, [[ticker]]) if _options(event, able, prices, moment) else ("no fair choice", [])
+        return (CHOICE, [[ticker]]) if _options(event, able, prices, moment, decided) else ("no fair choice", [])
     if NUMBER in open_to and len(_sizes(able)) >= FEWEST_STEPS:
         prices = _prices(session, able, moment)
-        if _steps(event, able, prices, moment):
+        if _steps(event, able, prices, moment, decided):
             return NUMBER, [[ticker]]
     if YES_NO not in open_to:
         return "enough yes/no", []
@@ -205,14 +235,15 @@ def _archived(session: requests.Session, ticker: str) -> list[dict]:
     return [{**market, "archived": True} for market in found]
 
 
-def _open_then(markets: list[dict], moment: datetime) -> list[dict]:
-    """The markets that were open then and expected to end in the two weeks after it, if their outcome is known."""
+def _open_then(markets: list[dict], moment: datetime, decided: bool = True) -> list[dict]:
+    """The markets that were open then and expected to end in the two weeks after it, if their outcome is known, or
+    without `decided` those that are still open."""
     found = []
     for market in markets:
         start, end, due = (
             parse_time(market.get(name)) for name in ("open_time", "close_time", "expected_expiration_time")
         )
-        if not start or not end or not due or market.get("result") not in ("yes", "no"):
+        if not start or not end or not due or (market.get("result") or "") not in (("yes", "no") if decided else ("",)):
             continue
         if start <= moment - OPEN_BEFORE and end > moment and moment + SOONEST <= due <= moment + LATEST:
             found.append(market)
@@ -274,16 +305,18 @@ def _asked(event: dict, market: dict, price: float, moment: datetime) -> Questio
         resolution_criteria=_rules(market),
         open_time=moment,
         close_time=parse_time(market["expected_expiration_time"]),
-        resolution=market["result"],
+        resolution=market.get("result") or None,
         crowd=(1.0 - price, price),
     )
 
 
-def _options(event: dict, able: list[dict], prices: dict[str, float], moment: datetime) -> Question | None:
+def _options(
+    event: dict, able: list[dict], prices: dict[str, float], moment: datetime, decided: bool = True
+) -> Question | None:
     """The event as one question, or None if its options or prices don't make a fair one."""
     names = [_plain(market.get("yes_sub_title")) for market in able]
-    won = [name for name, market in zip(names, able, strict=True) if market["result"] == "yes"]
-    if len(names) < FEWEST_OPTIONS or len(set(names)) < len(names) or "" in names or len(won) != 1:
+    won = [name for name, market in zip(names, able, strict=True) if market.get("result") == "yes"]
+    if len(names) < FEWEST_OPTIONS or len(set(names)) < len(names) or "" in names or len(won) != int(decided):
         return None
     price = {name: prices.get(market["ticker"]) for name, market in zip(names, able, strict=True)}
     kept = names
@@ -297,7 +330,7 @@ def _options(event: dict, able: list[dict], prices: dict[str, float], moment: da
         rest = "Other" if "other" not in {name.casefold() for name in kept} else "Any other"
         others = sum(price[name] or 0.0 for name in names if name not in kept)
         shares, kept = [*shares, max(others, 1.0 - sum(shares), 0.01)], [*kept, rest]
-        won = won if won[0] in kept else [rest]
+        won = [name if name in kept else rest for name in won]
     whole = sum(shares)
     if not ADDS_UP[0] <= whole <= ADDS_UP[1] or max(shares) / whole > UNSURE[1]:
         return None
@@ -312,7 +345,7 @@ def _options(event: dict, able: list[dict], prices: dict[str, float], moment: da
         options=tuple(kept),
         open_time=moment,
         close_time=_end(able),
-        resolution=won[0],
+        resolution=won[0] if won else None,
         crowd=tuple(share / whole for share in shares),
     )
 
@@ -326,15 +359,13 @@ def _sizes(able: list[dict]) -> list[tuple[float, dict]]:
     )
 
 
-def _steps(event: dict, able: list[dict], prices: dict[str, float], moment: datetime) -> Question | None:
+def _steps(
+    event: dict, able: list[dict], prices: dict[str, float], moment: datetime, decided: bool = True
+) -> Question | None:
     """The event as a question for a number, or None if its sizes, prices or outcome don't make a fair one."""
     sizes = _sizes(able)
-    said = {_figure(one.get("expiration_value")) for _, one in sizes}
-    answer = said.pop() if said != {None} and len(said) == 1 else _count(event, sizes)
-    if answer is None or any(
-        (answer >= size if one["strike_type"] == "greater_or_equal" else answer > size) != (one["result"] == "yes")
-        for size, one in sizes
-    ):  # some values are words, or in another unit than the sizes
+    answer = _reached(event, sizes) if decided else None
+    if decided and answer is None:
         return None
     known = [(size, 1.0 - prices[one["ticker"]]) for size, one in sizes if one["ticker"] in prices]
     if len(known) < FEWEST_STEPS or len({size for size, _ in known}) < len(known):
@@ -363,13 +394,25 @@ def _steps(event: dict, able: list[dict], prices: dict[str, float], moment: date
         open_upper=True,
         open_time=moment,
         close_time=_end([one for _, one in sizes]),
-        resolution=repr(answer),
+        resolution=repr(answer) if decided else None,
     )
     chances = [0.0, *np.clip(below, 0.001, 0.999), 1.0]
     spots = [low, *(size for size, _ in known), high]
     rising = np.asarray(chances) + 1e-9 * np.arange(len(chances))  # where no size in between had any chance
     levels = {level: float(np.interp(level / 100.0, rising, spots)) for level in PERCENTILES}
     return replace(question, crowd=tuple(numeric.from_percentiles(levels, question)))
+
+
+def _reached(event: dict, sizes: list[tuple[float, dict]]) -> float | None:
+    """The number that it came to, or None if the markets don't say it clearly."""
+    said = {_figure(one.get("expiration_value")) for _, one in sizes}
+    answer = said.pop() if said != {None} and len(said) == 1 else _count(event, sizes)
+    if answer is None or any(
+        (answer >= size if one["strike_type"] == "greater_or_equal" else answer > size) != (one["result"] == "yes")
+        for size, one in sizes
+    ):  # some values are words, or in another unit than the sizes
+        return None
+    return answer
 
 
 def _count(event: dict, sizes: list[tuple[float, dict]]) -> float | None:

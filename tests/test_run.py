@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -7,6 +8,7 @@ from forecast_bot import cli, notes, run
 from forecast_bot.config import Settings
 from forecast_bot.due import Posted
 from forecast_bot.pipeline import Forecast, ForecastError, Member
+from forecast_bot.research import MARKET, PAGE, Source
 
 from .fakes import NOW, question
 
@@ -130,6 +132,40 @@ def test_the_round_stops_starting_questions_when_its_time_is_up(play):
     outcomes, _, forecaster, _, _ = play([closing(1, 5), closing(2, 6), closing(3, 7)], clock=lambda: next(times))
     assert forecaster.seen == [1]
     assert [o.ok for o in outcomes] == [True, True, True] and "next run" in outcomes[2].status
+
+
+def test_a_fresh_round_searches_like_the_live_bot_but_never_sees_a_price_or_uses_up_credits(monkeypatch, tmp_path):
+    due = NOW + timedelta(days=6)
+    today = [question(question_id=n, close_time=due, resolve_time=due, crowd=(0.2, 0.8)) for n in (1, 2)]
+    price, page = Source(MARKET, "Manifold: Rain?", "", "", "Yes 80%"), Source(PAGE, "Radar", "https://a.org/", "", "x")
+    quoted = Source(PAGE, "News", "https://b.org/", "", "Traders on Kalshi say 80%.")
+    sealed, used = [], []
+
+    class Bot(FakeForecaster):
+        def __init__(self):
+            super().__init__()
+            research = SimpleNamespace(first=lambda *asked: [price, page, quoted], report=lambda: ["Sources: 3."])
+            self.loop = SimpleNamespace(research=research, pool=None)
+
+        def forecast(self, q, as_of=None):
+            assert as_of is None and q.crowd is None and q.close_time == NOW + timedelta(hours=3) < q.resolve_time
+            assert self.loop.research.first(q, None, NOW) == [page]
+            return super().forecast(q, as_of)
+
+    def build(settings, claude):
+        used.append(settings.asknews_client_id)
+        return Bot()
+
+    monkeypatch.setattr("forecast_bot.kalshi.fresh", lambda session, moment, count: today[:count])
+    monkeypatch.setattr("forecast_bot.platform.Platform", lambda token: FakePlatform())
+    monkeypatch.setattr(cli, "build_forecaster", build)
+    monkeypatch.setattr(cli, "now", lambda: NOW)
+    monkeypatch.setattr("forecast_bot.notes.seal", lambda rows, path: sealed.extend(rows))
+    keys = {"METACULUS_TOKEN": "t", "GEMINI_API_KEY": "k", "ASKNEWS_CLIENT_ID": "a", "ASKNEWS_SECRET": "b"}
+    for name, value in (*keys.items(), ("STATE_DIR", str(tmp_path)), ("TOURNAMENTS", "fresh")):
+        monkeypatch.setenv(name, value)
+    assert cli.main(["run", "--dry-run", "--sample", "2", "--notes", "x.sealed"]) == 0 and used == [""]
+    assert [row["exact"]["crowd"] for row in sealed[1:]] == [[0.2, 0.8]] * 2
 
 
 def test_a_rehearsal_keeps_the_real_dates_and_what_the_others_said(monkeypatch, tmp_path):

@@ -257,6 +257,31 @@ def test_a_draw_takes_each_event_once_by_lot_and_stops_when_it_has_enough():
     assert drawn == kalshi.draw(service(events[::-1], settled, topics=topics), [MOMENT], sizes)
 
 
+def test_a_fresh_round_asks_what_is_open_today_with_the_price_of_this_moment():
+    rows, prices = rain()
+    rows = rows | {"event_ticker": "R-1", "series_ticker": "KXR", "title": "How much rain?"}
+    rows["markets"] = [m | {"ticker": m["ticker"].replace("E-1", "R-1"), "result": ""} for m in rows["markets"]]
+    which = [market(f"C-1-{n}", result="") for n in "ABC"]
+    events = [
+        rows,
+        event("C-1", *which, series="KXR", title="Which one?", mutually_exclusive=True),
+        event("Y-1", market("Y-1-A", result="", volume_fp="2000"), series="KXR", title="Something else"),
+        event("Z-1", market("Z-1-A", result="yes", volume_fp="2000"), series="KXR", title="Decided already"),
+    ]
+    prices = {ticker.replace("E-1", "R-1"): price for ticker, price in prices.items()}
+    prices |= {f"C-1-{n}": (price, price) for n, price in zip("ABC", (0.5, 0.3, 0.2), strict=True)}
+    found = kalshi.fresh(service(events, prices, topics={"KXR": "Health"}), MOMENT, 30)
+    assert [(q.type, q.tournament) for q in found] == [
+        ("numeric", "fresh: number, science, round 2026-11-24"),
+        ("binary", "fresh: yes/no, science, round 2026-11-24"),
+        ("multiple_choice", "fresh: choice, science, round 2026-11-24"),
+    ]
+    assert all(q.resolution is None and q.crowd and q.open_time == MOMENT for q in found)
+    assert all(q.resolve_time == datetime(2026, 12, 4, 15, tzinfo=UTC) for q in found)
+    assert found[1].url.endswith("/Y-1") and found[2].crowd == pytest.approx((0.5, 0.3, 0.2))
+    assert len(kalshi.fresh(service(events, prices, topics={"KXR": "Health"}), MOMENT, 2)) == 2
+
+
 def test_the_service_is_asked_again_when_it_is_busy(monkeypatch):
     waits, answers = [], [Response(429, body={}), Response(503, body={}), Response(body={"series": [1]})]
     monkeypatch.setattr(kalshi.time, "sleep", waits.append)

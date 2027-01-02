@@ -15,6 +15,7 @@ from forecast_bot.config import Settings
 
 log = logging.getLogger("forecast_bot")
 
+FRESH = "fresh"  # instead of a tournament: a rehearsal on questions that are open today on a betting market
 MODELS_KNOW_UNTIL = date(2026, 11, 1)  # a model may know the answer to a question that closed before this
 
 
@@ -232,15 +233,23 @@ def _run(args, settings: Settings) -> int:
     platform = Platform(settings.metaculus_token)
     posted = Posted(settings.state_dir / "posted.json")
     failures, real, kept = 0, {}, []
+    fresh = bool(args.sample) and settings.tournaments == (FRESH,)
     if args.sample:
-        found = (platform.recent_questions(n, args.sample, args.skip) for n in tournaments(platform, settings, now()))
+        names = tournaments(platform, settings, now())
+        found = (_open_today(args) if fresh else platform.recent_questions(n, args.sample, args.skip) for n in names)
         real = {question.question_id: question for questions in found for question in questions}
         questions = [as_new(question, now()) for question in real.values()]
     else:
         questions, failures = due_questions(platform, settings, now(), posted)
     log.info("%d questions due", len(questions))
     claude = build_claude(settings)
+    if fresh:
+        settings = dataclasses.replace(settings, asknews_client_id="")  # its credits belong to the real rounds
     forecaster = build_forecaster(settings, claude)
+    if fresh:
+        from forecast_bot.replay import Blindfold
+
+        forecaster.loop.research = Blindfold(forecaster.loop.research)
 
     def keep(forecast) -> None:
         forecast.question = real.get(forecast.question.question_id, forecast.question)  # with its real dates
@@ -255,6 +264,15 @@ def _run(args, settings: Settings) -> int:
     if args.notes and kept:
         _seal(kept, args.notes, settings, notes, claude)
     return 1 if failures or any(not outcome.ok for outcome in outcomes) else 0
+
+
+def _open_today(args) -> list:
+    """Questions that are open on a betting market today, to rehearse a round next to its price."""
+    import requests
+
+    from forecast_bot import kalshi
+
+    return kalshi.fresh(requests.Session(), now(), args.sample)
 
 
 def _report(forecaster) -> list[str]:

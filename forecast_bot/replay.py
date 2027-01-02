@@ -26,6 +26,7 @@ from forecast_bot.logs import describe
 from forecast_bot.notes import compact, crowd_value, note
 from forecast_bot.pipeline import Forecast, Forecaster, combine
 from forecast_bot.questions import BINARY, MULTIPLE_CHOICE, Question
+from forecast_bot.research import _MARKET_PAGE, MARKET, Source
 
 log = logging.getLogger(__name__)
 
@@ -149,6 +150,27 @@ def worst(rows: list[dict], count: int) -> list[dict]:
         return row["points"] - (row["crowd_points"] if row.get("crowd_points") is not None else 0.0)
 
     return sorted(rows, key=loss)[:count]
+
+
+class Blindfold:
+    """The live search without anything that quotes a betting market, for a test that is measured against its price."""
+
+    def __init__(self, research) -> None:
+        self._research = research
+
+    def __getattr__(self, name: str):
+        return getattr(self._research, name)
+
+    def first(self, *asked) -> list[Source]:
+        return self._without_prices(self._research.first(*asked))
+
+    def follow(self, *asked) -> list[Source]:
+        return self._without_prices(self._research.follow(*asked))
+
+    @staticmethod
+    def _without_prices(sources: list[Source]) -> list[Source]:
+        quoted = (_MARKET_PAGE.search(f"{source.title} {source.url} {source.text}") for source in sources)
+        return [s for s, told in zip(sources, quoted, strict=True) if not told and s.kind != MARKET]
 
 
 class KeptClaude:

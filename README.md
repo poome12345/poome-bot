@@ -145,6 +145,11 @@ box. Nothing is posted. Name a tournament such as `minibench` for its closed que
 rules only to bots that forecast them in time, so this works for rounds the bot took part in. With `list_only` ticked too,
 the run only says which parts of the questions Metaculus sends.
 
+`fresh` under `rounds`, with `dry_run` ticked, is a rehearsal with a yardstick. It takes questions that are open on Kalshi
+today, half of them for a number. Nobody knows their answers yet, so the bot searches as it does in a round, except that it
+sees no page that quotes a betting market. How far its forecasts are from the prices tells at once how good they are. Only
+totals are read before these questions are decided.
+
 ## The harness
 
 `python -m forecast_bot harness` says where the project stands and which of its own rules are broken. The same checks run on
