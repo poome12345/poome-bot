@@ -96,7 +96,7 @@ def test_the_bench_is_built_from_names_and_claude_stays_behind_the_same_guard(tm
     claude = SimpleNamespace(guard=object(), clock=lambda: NOW)
     team = Bench.build("team:gemini-3.8-flash+gemini-helium", Settings(), None, tmp_path).judges[replay.TEAM]
     assert [model.name for model in team.models] == ["gemini-3.8-flash", "gemini-helium"]
-    assert team.path.name == "bench-team.jsonl"
+    assert team.path.name == "bench-team.jsonl" and {model.retry_budget for model in team.models} == {0}
     names = "gemini-helium, claude-sonnet-5-6:high,claude-haiku-5-5,"
     settings = Settings(claude_token="t")
     bench = Bench.build(names, settings, claude)

@@ -41,8 +41,10 @@ class Bench:
             short = "team" if name.startswith(TEAM) else name.replace(":", "-")
             kept = cache_dir / f"bench-{short}.jsonl" if cache_dir else None
             if not name.startswith("claude-"):
+                # A strong model has about 20 requests a day, and refused ones count: a team passes over who is busy.
+                more = {"retry_budget": 0} if short == "team" else {}
                 members = name.removeprefix(TEAM).split("+")
-                pool = GeminiPool([Gemini(one, key, limiter=limiter, timeout=seconds) for one in members])
+                pool = GeminiPool([Gemini(one, key, limiter=limiter, timeout=seconds, **more) for one in members])
                 judges[TEAM if short == "team" else name] = CachingModel(pool, kept) if kept else pool
             elif claude:
                 model, _, effort = name.partition(":")
